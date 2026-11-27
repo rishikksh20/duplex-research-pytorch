@@ -1,0 +1,10 @@
+{
+  "name": "hesitation",
+  "duration_ms": 2800,
+  "speech_spans_ms": [[0, 480], [800, 1280]],
+  "asr": [
+    {"at_ms": 480, "text": "I think", "start_ms": 0},
+    {"at_ms": 1440, "text": "we should wait.", "start_ms": 800}
+  ],
+  "response": "Take your time."
+}

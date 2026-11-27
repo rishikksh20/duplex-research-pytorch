@@ -1,0 +1,639 @@
+"""Single-writer asynchronous Stage 1 engine; workers only publish events."""
+
+import asyncio
+import contextlib
+import random
+import sys
+import time
+from dataclasses import asdict
+
+import numpy as np
+
+from core.config import Config
+from core.interfaces import ASREvent
+from core.playback import Packet, SimulatedPlayback
+from core.policy.actions import Decision
+from core.policy.features import feature_vector
+from core.policy.phrases import phrase_from_draft
+from core.policy.rules import RuleBasedOrchestrator, is_acknowledgement
+from core.registry import Specialists, build_specialists
+from core.state import Segment, State
+from core.utils.audio import Framer, Resampler, mono_float
+from core.utils.trace import Trace
+
+
+class DuplexEngine:
+    def __init__(
+        self, config: Config, specialists: Specialists | None = None, playback=None, observer=None
+    ):
+        if config.transport.type == "websocket" and playback is None:
+            raise ValueError("WebSocket transport requires a browser playback adapter")
+        self.config = config
+        self.models = specialists or build_specialists(config)
+        self.state = State()
+        self.policy = RuleBasedOrchestrator(config)
+        self.inbox: asyncio.Queue = asyncio.Queue(config.runtime.queue_size)
+        self.playback = playback or SimulatedPlayback(
+            max(1, config.buffers.audio_max_ms // config.runtime.audio_ms), config.audio.wire_hz
+        )
+        self.trace: Trace | None = None
+        self.reducer = None
+        self.tasks: set[asyncio.Task] = set()
+        self.audio_space = asyncio.Event()
+        self.draft_space = asyncio.Event()
+        self.audio_space.set()
+        self.draft_space.set()
+        self.failed = asyncio.Event()
+        self.error: BaseException | None = None
+        self.segment_counter = 0
+        self.packet_counter = 0
+        self.last_played_pcm = np.empty(0, dtype=np.float32)
+        self.vap_pending = False
+        self.last_vap_request_ns = 0
+        self.eof = False
+        self.stop_requested = None
+        self.observer = observer
+
+    def _spawn(self, coroutine, name: str):
+        task = asyncio.create_task(coroutine, name=name)
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+        task.add_done_callback(self._task_done)
+        return task
+
+    def _task_done(self, task):
+        if not task.cancelled() and (error := task.exception()) is not None:
+            self.error = error
+            self.failed.set()
+            if self.trace:
+                self.trace.write("fault", task=task.get_name(), error=str(error))
+
+    async def post(self, kind: str, payload=None):
+        if self.error:
+            raise RuntimeError("Duplex session failed") from self.error
+        try:
+            await asyncio.wait_for(
+                self.inbox.put((kind, payload)), self.config.runtime.queue_timeout_s
+            )
+        except TimeoutError as exc:
+            if self.trace:
+                self.trace.write("queue_overload", event_kind=kind, capacity=self.inbox.maxsize)
+            raise RuntimeError(
+                "Event queue overloaded; session must stop without dropping audio"
+            ) from exc
+
+    async def start(self):
+        from core.utils.assets import verify_manifest
+
+        verify_manifest(self.config)
+        self.trace = Trace(self.config, self.observer)
+        try:
+            await asyncio.to_thread(self._initialize_rng)
+            # Load independently, sequentially to make resource failures attributable.
+            for name, model in (
+                ("asr", self.models.asr),
+                ("llm", self.models.llm),
+                ("tts", self.models.tts),
+            ):
+                start = time.monotonic_ns()
+                await model.start()
+                self.trace.write(
+                    "model_ready",
+                    provider=name,
+                    load_ms=(time.monotonic_ns() - start) / 1e6,
+                    capabilities=asdict(model.capabilities),
+                )
+            await asyncio.to_thread(self.models.acoustic.load)
+            if (
+                self.config.models.llm.provider == "hf"
+                or self.config.models.tts.provider == "pocket"
+            ):
+                import torch
+
+                torch.set_num_threads(self.config.runtime.cpu_threads)
+            now = time.monotonic_ns()
+            self.state.last_speech_ns = now
+            self.state.speech_start_ns = now
+            self.reducer = asyncio.create_task(self._run(), name="state-reducer")
+            self.reducer.add_done_callback(self._task_done)
+            await self.playback.start(self.post)
+            self._spawn(self._asr_events(), "asr-events")
+            self._spawn(self._clock(), "policy-clock")
+        except BaseException:
+            await self.close()
+            raise
+
+    def _initialize_rng(self):
+        random.seed(self.config.seed)
+        np.random.seed(self.config.seed)
+        if (
+            self.config.models.llm.provider == "hf"
+            or self.config.models.tts.provider == "pocket"
+            or self.config.models.acoustic.provider == "vap"
+        ):
+            import torch
+
+            torch.manual_seed(self.config.seed)
+            torch.set_num_threads(self.config.runtime.cpu_threads)
+            if torch.cuda.is_available():
+                torch.cuda.manual_seed_all(self.config.seed)
+
+    async def push_audio(self, pcm: np.ndarray, capture_sample: int):
+        pcm = mono_float(pcm).copy()
+        expected = self.config.audio.wire_hz * self.config.runtime.audio_ms // 1000
+        if len(pcm) != expected:
+            raise ValueError(f"Capture packet must have {expected} samples")
+        await self.post("capture", (pcm, capture_sample, time.monotonic_ns()))
+
+    async def _clock(self):
+        interval = self.config.runtime.policy_ms / 1000
+        deadline = asyncio.get_running_loop().time()
+        while True:
+            deadline += interval
+            await asyncio.sleep(max(0, deadline - asyncio.get_running_loop().time()))
+            await self.post("tick", time.monotonic_ns())
+            if deadline < asyncio.get_running_loop().time() - interval:
+                deadline = asyncio.get_running_loop().time()
+
+    async def _asr_events(self):
+        async for event in self.models.asr.events():
+            await self.post("asr", event)
+
+    async def _run(self):
+        while True:
+            kind, payload = await self.inbox.get()
+            try:
+                if self.stop_requested is not None:
+                    future = self.stop_requested
+                    self.stop_requested = None
+                    await self._reduce("stop", future)
+                await self._reduce(kind, payload)
+            finally:
+                self.inbox.task_done()
+
+    async def _reduce(self, kind, payload):
+        state = self.state
+        now = time.monotonic_ns()
+        if kind == "capture":
+            pcm, sample, observed_ns = payload
+            if sample != state.capture_sample:
+                raise ValueError("Non-contiguous capture; no audio may be silently discarded")
+            # ASR is fed regardless of assistant activity, pause, or acoustic VAD.
+            await asyncio.wait_for(
+                self.models.asr.push(pcm, sample), self.config.runtime.queue_timeout_s
+            )
+            state.capture_sample += len(pcm)
+            played = np.zeros_like(pcm)
+            take = min(len(pcm), len(self.last_played_pcm))
+            played[:take] = self.last_played_pcm[:take]
+            self.last_played_pcm = self.last_played_pcm[take:]
+            state.fast_features = self.models.acoustic.push(pcm, played)
+            active = bool(state.fast_features["user_active"])
+            if active:
+                if not state.user_active:
+                    state.speech_start_ns = observed_ns
+                    self.trace.write("user_onset", capture_sample=sample)
+                    if state.playing:
+                        self._pause(now)
+                state.last_speech_ns = observed_ns
+            state.user_active = active
+            self.trace.write(
+                "capture",
+                capture_sample=sample,
+                samples=len(pcm),
+                user_active=active,
+                during_playback=state.playing,
+            )
+        elif kind == "asr":
+            event: ASREvent = payload
+            if event.observed_ns > now:
+                raise ValueError("Future ASR observation rejected")
+            self.trace.write("asr", event=asdict(event))
+            if event.kind == "word":
+                state.user_text = (state.user_text + " " + event.text).strip()
+                if len(state.user_text) > 16000:
+                    raise RuntimeError(
+                        "User transcript budget exceeded; finish/restart the session"
+                    )
+                state.transcript_revision += 1
+                state.context_version += 1
+                state.last_word_ns = event.observed_ns
+                if is_acknowledgement(state.user_text) and not state.paused:
+                    state.answered_revision = state.transcript_revision
+            elif event.kind == "semantic_vad":
+                state.semantic_vad = event.probabilities
+                state.semantic_vad_ns = event.observed_ns
+        elif kind == "tick":
+            # Snapshot at actual decision time; queued events never acquire backdated availability.
+            tick_start = now
+            vector = feature_vector(state, now, self.config.audio.wire_hz)
+            self.trace.feature(vector, now)
+            decision = self.policy.decide(state, now)
+            if decision != Decision():
+                self.trace.write("action", generation_id=state.gen_id, **asdict(decision))
+            await self._dispatch(decision, now)
+            if (
+                self.models.acoustic.model is not None
+                and not self.vap_pending
+                and (now - self.last_vap_request_ns) / 1e6 >= self.config.models.acoustic.update_ms
+            ):
+                self.vap_pending = True
+                self.last_vap_request_ns = now
+                self._spawn(self._acoustic(self.models.acoustic.snapshot()), "vap")
+            self.trace.write(
+                "policy_tick",
+                scheduled_ns=payload,
+                duration_ms=(time.monotonic_ns() - tick_start) / 1e6,
+                lag_ms=max(0, (tick_start - payload) / 1e6),
+            )
+        elif kind == "draft":
+            gen_id, text, receipt = payload
+            if gen_id == state.gen_id:
+                state.draft += text
+                self.trace.write("draft", generation_id=gen_id, text=text)
+                self._update_draft_space()
+            if not receipt.done():
+                receipt.set_result(gen_id == state.gen_id)
+        elif kind == "draft_done":
+            if payload == state.gen_id:
+                state.generating = False
+                state.generation_done = True
+                self.trace.write("draft_done", generation_id=payload)
+        elif kind == "pcm":
+            packet, receipt = payload
+            if packet.gen_id != state.gen_id or state.stopped:
+                self.trace.write("stale_pcm_rejected", generation_id=packet.gen_id)
+                if not receipt.done():
+                    receipt.set_result(True)
+            elif state.paused or state.queued_samples + len(packet.pcm) > self._audio_limit:
+                self.audio_space.clear()
+                if not receipt.done():
+                    receipt.set_result(False)
+            else:
+                self.playback.enqueue(packet)
+                state.queued_samples += len(packet.pcm)
+                self.trace.write(
+                    "pcm_sent",
+                    generation_id=packet.gen_id,
+                    segment_id=packet.segment_id,
+                    sequence=packet.sequence,
+                    samples=len(packet.pcm),
+                    last=packet.last,
+                )
+                if not receipt.done():
+                    receipt.set_result(True)
+                if state.queued_samples >= self._audio_limit:
+                    self.audio_space.clear()
+        elif kind == "played":
+            packet = payload
+            # In-flight rendered samples can ACK after cancellation; preserve what was heard.
+            segment = state.segments.get((packet.gen_id, packet.segment_id))
+            if segment:
+                segment.played_samples += len(packet.pcm)
+                if packet.last:
+                    segment.complete = True
+                    state.history.append({"role": "assistant", "content": segment.text})
+                    self.trace.write("played_text", generation_id=packet.gen_id, text=segment.text)
+                    state.segments.pop((packet.gen_id, packet.segment_id), None)
+                elif packet.gen_id != state.gen_id and not getattr(
+                    self.playback, "acknowledges_flush", False
+                ):
+                    if not segment.interrupted:
+                        state.history.append({"role": "assistant", "content": "[interrupted]"})
+                    state.segments.pop((packet.gen_id, packet.segment_id), None)
+            if packet.gen_id == state.gen_id:
+                state.queued_samples = max(0, state.queued_samples - len(packet.pcm))
+            self.last_played_pcm = np.concatenate((self.last_played_pcm, packet.pcm))[-24000:]
+            self.trace.write(
+                "played",
+                generation_id=packet.gen_id,
+                sequence=packet.sequence,
+                segment_id=packet.segment_id,
+                samples=len(packet.pcm),
+                last=packet.last,
+            )
+            if (
+                not state.paused
+                and state.queued_samples
+                <= self.config.buffers.audio_target_ms * self.config.audio.wire_hz // 1000
+            ):
+                self.audio_space.set()
+            if not state.queued_samples and state.synthesizing and not packet.last:
+                self.trace.write("audio_starvation", generation_id=packet.gen_id)
+            self._maybe_complete()
+        elif kind == "tts_done":
+            if payload == state.gen_id:
+                state.synthesizing = False
+                self._maybe_complete()
+        elif kind == "vap":
+            state.vap_features, state.vap_ns = payload
+            self.vap_pending = False
+        elif kind == "tts_pcm":
+            gen_id, segment_id, observed_ns = payload
+            if gen_id == state.gen_id:
+                self.trace.write(
+                    "tts_first_pcm",
+                    generation_id=gen_id,
+                    segment_id=segment_id,
+                    available_ns=observed_ns,
+                )
+        elif kind == "interrupt":
+            await self._invalidate("manual_interrupt")
+            state.answered_revision = state.transcript_revision
+            payload.set_result(True)
+        elif kind == "playback_flushed":
+            for key, segment in list(state.segments.items()):
+                if segment.gen_id < payload:
+                    if segment.played_samples and not segment.interrupted:
+                        state.history.append({"role": "assistant", "content": "[interrupted]"})
+                    state.segments.pop(key)
+            self.trace.write("playback_flushed", generation_id=payload)
+        elif kind == "stop":
+            await self._invalidate("emergency_stop")
+            state.stopped = True
+            if not payload.done():
+                payload.set_result(True)
+        elif kind == "eof":
+            payload.set_result(True)
+
+    @property
+    def _audio_limit(self):
+        return self.config.buffers.audio_max_ms * self.config.audio.wire_hz // 1000
+
+    def _update_draft_space(self):
+        words = len(self.state.draft.split())
+        max_words = max(
+            1, int(self.config.buffers.text_lead_ms / 1000 * self.config.scheduler.words_per_second)
+        )
+        # Conservative byte proxy also bounds unusually long words/token chunks.
+        if (
+            words >= max_words
+            or len(self.state.draft.encode()) >= self.config.buffers.draft_tokens * 4
+        ):
+            self.draft_space.clear()
+        else:
+            self.draft_space.set()
+
+    async def _dispatch(self, decision, now):
+        state = self.state
+        if state.stopped:
+            return
+        if decision.floor == "YIELD":
+            await self._invalidate("yield")
+        elif decision.floor == "PAUSE":
+            self._pause(now)
+        elif decision.floor == "RESUME":
+            state.paused = False
+            state.answered_revision = state.transcript_revision
+            state.draft_revision = state.transcript_revision
+            self.playback.resume()
+            self.audio_space.set()
+        if decision.generation in {"DRAFT", "REVISE"}:
+            if decision.floor != "YIELD":
+                await self._invalidate(
+                    "revise" if decision.generation == "REVISE" else "new_response"
+                )
+            state.generating = True
+            state.generation_done = False
+            state.draft_revision = state.transcript_revision
+            state.last_draft_ns = now
+            state.revisions += 1
+            self._spawn(
+                self._generate(state.gen_id, state.messages(self.config.models.llm.system_prompt)),
+                f"llm-{state.gen_id}",
+            )
+        if decision.emission == "EMIT" and not state.paused and not state.synthesizing:
+            phrase, rest = phrase_from_draft(state.draft, state.generation_done, self.config)
+            if phrase:
+                state.draft = rest
+                self._update_draft_space()
+                self._emit(phrase)
+        if (
+            decision.acknowledgement == "ACK"
+            and not state.queued_samples
+            and not state.synthesizing
+        ):
+            state.last_ack_ns = now
+            self._emit("Mm-hmm.")
+
+    def _pause(self, now):
+        if not self.state.paused:
+            self.state.paused = True
+            self.state.pause_ns = now
+            self.state.pause_text_length = len(self.state.user_text)
+            self.audio_space.clear()
+            self.playback.pause()
+            self.trace.write("pause", generation_id=self.state.gen_id)
+
+    async def _invalidate(self, reason):
+        old = self.state.gen_id
+        self.state.gen_id += 1
+        in_flight = self.playback.flush(self.state.gen_id)
+        await self.models.llm.cancel(old)
+        await self.models.tts.cancel(old)
+        for key, segment in list(self.state.segments.items()):
+            if segment.gen_id == old:
+                if (
+                    segment.played_samples
+                    and not segment.complete
+                    and (
+                        key not in in_flight
+                        or not getattr(self.playback, "acknowledges_flush", False)
+                    )
+                ):
+                    self.state.history.append({"role": "assistant", "content": "[interrupted]"})
+                    segment.interrupted = True
+                if key not in in_flight:
+                    self.state.segments.pop(key)
+        self.state.queued_samples = 0
+        self.state.draft = ""
+        self.state.generating = False
+        self.state.generation_done = False
+        self.state.synthesizing = False
+        self.state.paused = False
+        self.audio_space.set()
+        self.draft_space.set()
+        self.trace.write(
+            "flush",
+            generation_id=old,
+            next_generation_id=self.state.gen_id,
+            reason=reason,
+            render_in_flight=bool(in_flight),
+        )
+
+    def _emit(self, phrase):
+        self.segment_counter += 1
+        state = self.state
+        pending_user = state.user_text[state.recorded_user_length :].strip()
+        if pending_user:
+            state.history.append({"role": "user", "content": pending_user})
+            state.recorded_user_length = len(state.user_text)
+        segment = Segment(state.gen_id, self.segment_counter, phrase)
+        state.segments[(segment.gen_id, segment.segment_id)] = segment
+        state.synthesizing = True
+        self.trace.write(
+            "commit", generation_id=segment.gen_id, segment_id=segment.segment_id, text=phrase
+        )
+        self._spawn(self._synthesize(segment), f"tts-{segment.gen_id}-{segment.segment_id}")
+
+    async def _generate(self, gen_id, messages):
+        stream = self.models.llm.stream(messages, gen_id, self.config.models.llm.max_new_tokens)
+        try:
+            async for text in stream:
+                await self.draft_space.wait()
+                if gen_id != self.state.gen_id:
+                    break
+                receipt = asyncio.get_running_loop().create_future()
+                await self.post("draft", (gen_id, text, receipt))
+                if not await receipt:
+                    break
+            await self.post("draft_done", gen_id)
+        finally:
+            await stream.aclose()
+
+    async def _synthesize(self, segment):
+        gen_id = segment.gen_id
+        rate = self.config.audio.wire_hz
+        framer = Framer(rate * self.config.runtime.audio_ms // 1000)
+        resampler = Resampler(self.models.tts.sample_rate, rate)
+        stream = self.models.tts.stream(segment.text, gen_id)
+        previous = None
+        first_pcm = True
+
+        async def send(pcm, last=False):
+            self.packet_counter += 1
+            packet = Packet(gen_id, segment.segment_id, self.packet_counter, pcm, last)
+            while gen_id == self.state.gen_id:
+                await self.audio_space.wait()
+                receipt = asyncio.get_running_loop().create_future()
+                await self.post("pcm", (packet, receipt))
+                if await receipt:
+                    return
+
+        try:
+            async for chunk in stream:
+                if gen_id != self.state.gen_id:
+                    break
+                if first_pcm:
+                    first_pcm = False
+                    await self.post("tts_pcm", (gen_id, segment.segment_id, time.monotonic_ns()))
+                for packet_pcm in framer.push(resampler.push(chunk)):
+                    if previous is not None:
+                        await send(previous)
+                    previous = packet_pcm
+            if gen_id == self.state.gen_id:
+                for packet_pcm in framer.push(
+                    resampler.push(np.empty(0, dtype=np.float32), last=True)
+                ):
+                    if previous is not None:
+                        await send(previous)
+                    previous = packet_pcm
+                tail, _ = framer.finish()
+                if tail is not None:
+                    if previous is not None:
+                        await send(previous)
+                    previous = tail
+                if previous is None:
+                    raise RuntimeError("TTS returned no audio")
+                await send(previous, last=True)
+            await self.post("tts_done", gen_id)
+        finally:
+            await stream.aclose()
+
+    async def _acoustic(self, snapshot):
+        result = await asyncio.to_thread(self.models.acoustic.infer, snapshot)
+        await self.post("vap", (result, time.monotonic_ns()))
+
+    def _maybe_complete(self):
+        state = self.state
+        if (
+            state.generation_done
+            and not state.generating
+            and not state.synthesizing
+            and not state.draft.strip()
+            and not state.queued_samples
+        ):
+            state.answered_revision = state.draft_revision
+            state.generation_done = False
+            state.revisions = 0
+            self.trace.write("response_complete", generation_id=state.gen_id)
+            if state.answered_revision == state.transcript_revision:
+                state.user_text = ""
+                state.recorded_user_length = 0
+
+    async def finish_input(self):
+        while not self.inbox.empty():
+            if self.error:
+                raise RuntimeError("Duplex session failed") from self.error
+            await asyncio.sleep(0.005)
+        if self.error:
+            raise RuntimeError("Duplex session failed") from self.error
+        await self.models.asr.finish()
+        self.eof = True
+
+    async def wait_idle(self, timeout_s: float = 15):
+        deadline = time.monotonic() + timeout_s
+        stable = None
+        while time.monotonic() < deadline:
+            if self.error:
+                raise RuntimeError("Duplex session failed") from self.error
+            active = (
+                self.state.generating
+                or self.state.synthesizing
+                or self.state.queued_samples
+                or self.state.draft.strip()
+                or self.state.transcript_revision > self.state.answered_revision
+            )
+            if not active:
+                stable = stable or time.monotonic()
+                if time.monotonic() - stable > 0.8:
+                    return
+            else:
+                stable = None
+            await asyncio.sleep(0.02)
+        raise TimeoutError("Runtime did not become idle within the configured deadline")
+
+    async def emergency_stop(self):
+        if self.reducer and not self.reducer.done():
+            future = asyncio.get_running_loop().create_future()
+            self.stop_requested = future
+            # A full queue already wakes the reducer; never wait behind capture backlog.
+            with contextlib.suppress(asyncio.QueueFull):
+                self.inbox.put_nowait(("wake", None))
+            await asyncio.wait_for(future, self.config.runtime.cancel_timeout_s)
+
+    async def interrupt(self):
+        future = asyncio.get_running_loop().create_future()
+        await self.post("interrupt", future)
+        await asyncio.wait_for(future, self.config.runtime.cancel_timeout_s)
+
+    async def close(self):
+        if self.reducer and not self.reducer.done() and not self.error and not self.state.stopped:
+            await self.emergency_stop()
+        for task in list(self.tasks):
+            task.cancel()
+        if self.tasks:
+            results = await asyncio.gather(*list(self.tasks), return_exceptions=True)
+            for result in results:
+                if isinstance(result, Exception) and self.trace:
+                    self.trace.write("shutdown_fault", error=str(result))
+        if self.reducer:
+            self.reducer.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self.reducer
+        await self.playback.close()
+        for model in (self.models.asr, self.models.llm, self.models.tts):
+            await model.close()
+        if self.trace:
+            if self.config.models.llm.provider == "hf" and "torch" in sys.modules:
+                import torch
+
+                if torch.cuda.is_available():
+                    self.trace.write(
+                        "gpu_resources",
+                        allocated_bytes=torch.cuda.memory_allocated(),
+                        peak_allocated_bytes=torch.cuda.max_memory_allocated(),
+                        device=torch.cuda.get_device_name(),
+                        cuda_build=torch.version.cuda,
+                    )
+            self.trace.close()

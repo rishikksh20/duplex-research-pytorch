@@ -1,0 +1,10 @@
+{
+  "name": "backchannel",
+  "duration_ms": 4800,
+  "speech_spans_ms": [[0, 640], [1760, 1920]],
+  "asr": [
+    {"at_ms": 480, "text": "Explain attention.", "start_ms": 0},
+    {"at_ms": 2160, "text": "hmm", "start_ms": 1760}
+  ],
+  "response": "Attention lets tokens share relevant information with each other."
+}

@@ -1,0 +1,3 @@
+# Browser capture/playback; combine with an explicit mock or real model profile.
+transport: {type: websocket, host: 127.0.0.1, port: 8765}
+audio: {aec: browser}

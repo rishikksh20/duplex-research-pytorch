@@ -1,0 +1,9 @@
+schema_version: 2
+seed: 42
+models:
+  asr: {provider: mock, device: cpu}
+  acoustic: {provider: energy, device: cpu}
+  llm: {provider: mock, device: cpu}
+  tts: {provider: mock, device: cpu}
+audio: {aec: none}
+transport: {type: local}

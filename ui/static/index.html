@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>ADSD · Streaming duplex lab</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="/" aria-label="ADSD home"><span class="brand-mark">≋</span> ADSD <span class="brand-sub">PLAYGROUND</span></a>
+      <div class="section-label">EXPERIMENT</div>
+      <div class="nav-item"><span class="nav-icon">◉</span> Streaming duplex lab</div>
+      <div class="session-panel">
+        <div class="panel-heading">Session setup <span class="small-tag">STAGE 1</span></div>
+        <label for="source">Input source</label>
+        <select id="source"><option value="scenario">Scripted mock scenario</option><option value="microphone">Live microphone</option></select>
+        <div id="scenario-field"><label for="scenario">Scenario</label><select id="scenario"><option value="basic">Basic question</option></select></div>
+        <label for="silence">Silence before response <output id="silence-value" for="silence">640 ms</output></label>
+        <input id="silence" type="range" min="160" max="2000" step="80" value="640">
+        <p class="hint">Deterministic rules control when drafting, speech and interruption happen.</p>
+        <button id="start" class="primary" disabled>Start session</button>
+        <div class="button-pair"><button id="interrupt" disabled>Interrupt output</button><button id="stop" class="danger" disabled>Stop</button></div>
+      </div>
+      <div class="model-panel">
+        <div class="section-label">CONFIGURED SPECIALISTS</div>
+        <div class="model"><span class="model-label">ASR</span><div id="asr-model">Loading profile…</div></div>
+        <div class="model"><span class="model-label">LLM</span><div id="llm-model">Loading profile…</div></div>
+        <div class="model"><span class="model-label">TTS</span><div id="tts-model">Loading profile…</div></div>
+      </div>
+      <div class="sidebar-foot"><span class="live-dot"></span> Local development<br><span>Frozen models · no policy training</span></div>
+    </aside>
+
+    <main>
+      <header><div><div class="eyebrow">CONVERSATION INFRASTRUCTURE</div><h1>Streaming duplex lab</h1><p>Listen, draft and speak. Inspect the flow before training.</p></div><span class="mode-pill">Streaming + rule-based</span></header>
+      <div id="error" class="error" role="alert" hidden></div>
+      <section class="session-strip" aria-label="Session status"><div><span id="status-dot" class="status-dot"></span><strong id="status" role="status">Connecting to local server…</strong></div><span id="profile" class="profile-label">Checking profile</span><span id="clock">00:00</span></section>
+      <div id="mode-note" class="mode-note">The configured backend determines which inputs are available.</div>
+
+      <section class="metrics" aria-label="Latency measurements">
+        <article class="metric"><div>ASR first partial</div><strong id="metric-asr">—</strong><p>From first captured frame</p></article>
+        <article class="metric"><div>LLM first text</div><strong id="metric-llm">—</strong><p>From draft request</p></article>
+        <article class="metric"><div>TTS first PCM</div><strong id="metric-tts">—</strong><p>From phrase commitment</p></article>
+        <article class="metric accent"><div>Response playback ACK</div><strong id="metric-playback">—</strong><p>From acoustic turn end · estimate</p></article>
+      </section>
+
+      <section class="pipeline" aria-label="Live ASR to language model to speech pipeline">
+        <article class="stage"><div class="stage-head"><span class="stage-icon blue">A</span><h2>Speech recognition</h2><span id="asr-badge" class="state-tag">WAITING</span></div><div class="stage-body"><div class="field-label">USER TRANSCRIPT</div><p id="transcript" class="stream-text placeholder">Incoming words will appear here as ASR emits them.</p></div><div class="stage-foot"><span>Continuous capture</span><span id="mic-state">Inactive</span></div></article>
+        <article class="stage"><div class="stage-head"><span class="stage-icon purple">L</span><h2>Language model</h2><span id="llm-badge" class="state-tag">IDLE</span></div><div class="stage-body"><div class="field-label">SPECULATIVE DRAFT</div><p id="draft" class="stream-text placeholder">The LLM can draft before the response becomes audible.</p></div><div class="stage-foot"><span id="rule-action">Rule: waiting for input</span><span id="generation">gen 0</span></div></article>
+        <article class="stage"><div class="stage-head"><span class="stage-icon green">S</span><h2>Speech output</h2><span id="tts-badge" class="state-tag">IDLE</span></div><div class="stage-body"><div class="field-label">CONFIRMED PLAYED TEXT</div><p id="played" class="stream-text placeholder">Only browser-acknowledged complete phrases appear here.</p></div><div class="stage-foot"><span>Playback queue</span><span id="queue">0 ms</span></div></article>
+      </section>
+
+      <section class="signals" aria-label="Audio activity"><div class="signal-label"><span class="channel-dot user"></span><strong>User input</strong><span id="user-level">0.000 RMS</span></div><canvas id="user-wave" aria-label="Recent user audio energy"></canvas><div class="signal-label"><span class="channel-dot assistant"></span><strong>Assistant playback</strong><span id="assistant-level">0.000 RMS</span></div><canvas id="assistant-wave" aria-label="Recent played assistant audio energy"></canvas><div class="signal-caption">Recent energy from actual capture and acknowledged playback. Capture remains active during output.</div></section>
+
+      <section class="detail-grid">
+        <article class="events-panel"><div class="detail-heading"><h2>Event timeline</h2><span>Latest 100 events</span></div><ol id="events" class="event-list"><li class="empty">Start a session to inspect ASR, drafting, commitment and playback events.</li></ol></article>
+        <article class="latency-panel"><div class="detail-heading"><h2>Latency distribution</h2><span>This session</span></div><table><thead><tr><th>Measurement</th><th>p50</th><th>p95</th></tr></thead><tbody id="latency-table"><tr><td colspan="3" class="empty">Measurements appear as the pipeline runs.</td></tr></tbody></table><p class="hint">Server timings use a monotonic clock. Playback ACK includes the return network trip and estimates rendered audio; it is not physical loopback latency.</p><div id="trace" class="trace-path">Trace will be written under runs/</div></article>
+      </section>
+      <footer><span>80 ms rule clock · bounded buffers · generation-aware cancellation</span><button id="download" class="text-button" disabled>Download session summary</button></footer>
+    </main>
+  </div>
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

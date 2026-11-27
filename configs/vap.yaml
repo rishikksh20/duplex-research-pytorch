@@ -1,0 +1,7 @@
+# Supply an export produced by script.export_vap with matching model/CPC weights.
+models:
+  acoustic:
+    provider: vap
+    checkpoint: assets/vap.ts
+    device: cpu
+    update_ms: 80

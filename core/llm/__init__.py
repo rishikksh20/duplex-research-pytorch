@@ -1,0 +1,1 @@
+"""Frozen text generation providers."""

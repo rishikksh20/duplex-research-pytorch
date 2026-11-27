@@ -1,0 +1,33 @@
+# Proposed application configuration; implement schema in Stage 1.
+schema_version: 2
+seed: 42
+runtime: {audio_ms: 20, policy_ms: 80, max_sessions: 1}
+audio: {wire_hz: 24000, acoustic_hz: 16000, aec: browser}
+models:
+  asr:
+    provider: kyutai_rust
+    id: kyutai/stt-1b-en_fr
+    artifact: kyutai/stt-1b-en_fr-candle
+    revision: null
+    device: cuda
+    url: ws://127.0.0.1:8080/api/asr-streaming
+    api_key_env: KYUTAI_API_KEY
+    sample_rate: 24000
+    frame_ms: 80
+    nominal_delay_ms: 500
+    semantic_vad: {enabled: true, head_index: 2, threshold: 0.5}
+    flush: {enabled: false, mode: marker_drain, timeout_ms: 1000}
+    fallback: null  # explicit profile, never silently switch
+  acoustic: {provider: vap, device: cpu, checkpoint: assets/vap.pt,
+             update_ms: 80, fast_vad: true}
+  llm: {provider: hf, id: LiquidAI/LFM3-1.7B, device: cuda,
+        dtype: bfloat16, context: 4096, temperature: 0.2, revision: null}
+  tts: {provider: pocket, device: cpu, voice: alba, revision: null}
+buffers: {draft_tokens: 24, text_lead_ms: 800,
+          audio_target_ms: 120, audio_max_ms: 240}
+scheduler: {min_update_ms: 240, speculate: true,
+            speculative_tts: false, max_revisions: 4}
+policy: {type: heuristic, feature_version: 2, checkpoint: null,
+         fail_safe: heuristic}
+transport: {type: websocket, host: 127.0.0.1, port: 8765}
+logging: {trace_dir: runs, save_audio: false}

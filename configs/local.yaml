@@ -1,0 +1,21 @@
+# All real specialists; run prepare_assets to create an immutable overlay first.
+schema_version: 2
+models:
+  asr:
+    provider: kyutai_rust
+    artifact: kyutai/stt-1b-en_fr-candle
+    url: ws://127.0.0.1:8080/api/asr-streaming
+    api_key_env: KYUTAI_API_KEY
+    flush: {enabled: false}
+  acoustic: {provider: energy, device: cpu}
+  llm:
+    provider: hf
+    id: LiquidAI/LFM3-1.7B
+    device: cuda
+    dtype: bfloat16
+    trust_remote_code: true
+    local_files_only: true
+  tts: {provider: pocket, device: cpu, voice: alba}
+audio: {aec: none}
+transport: {type: local}
+assets: {require_manifest: true}

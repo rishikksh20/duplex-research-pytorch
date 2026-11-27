@@ -1,0 +1,17 @@
+.venv/
+.uv-cache/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.env
+assets/*
+!assets/README.md
+runs/
+data/private/
+configs/resolved*
+*.wav
+*.pt
+*.safetensors
+*.egg-info/
+dist/
