@@ -1,0 +1,7 @@
+# Explicit Apple Silicon GPU profile; validate real-model co-residency on the host.
+# Build moshi-server with --features metal; omit --cpu and set worker dtype_override="f16".
+models:
+  asr: {device: metal}
+  acoustic: {device: cpu}
+  llm: {device: mps, dtype: float16}
+  tts: {device: cpu}

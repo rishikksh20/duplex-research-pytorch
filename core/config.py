@@ -86,6 +86,7 @@ class LLMConfig(Settings):
     revision: str | None = None
     trust_remote_code: bool = False
     local_files_only: bool = True
+    enable_thinking: bool = False
     system_prompt: str = "You are a helpful voice assistant. Answer concisely."
 
 

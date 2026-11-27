@@ -1,0 +1,11 @@
+# Small real LLM for interactive microphone tests on a 16 GB Apple Silicon Mac.
+# Apply after local.yaml and macos-metal.yaml. This is not an LFM3 benchmark.
+models:
+  llm:
+    id: Qwen/Qwen2.5-0.5B-Instruct
+    revision: null
+    trust_remote_code: false
+    enable_thinking: false
+    max_new_tokens: 64
+    temperature: 0
+    system_prompt: You are a helpful voice assistant. Answer in one short spoken sentence.

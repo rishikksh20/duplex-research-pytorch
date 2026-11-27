@@ -1,5 +1,8 @@
+import asyncio
+import threading
 import time
 
+import msgpack
 import numpy as np
 import pytest
 
@@ -102,6 +105,7 @@ def test_ui_assets_and_metadata_do_not_load_real_models(tmp_path):
         assert "Streaming duplex lab" in client.get("/").text
         for asset in (
             "app.js",
+            "microphone.js",
             "audio-utils.js",
             "styles.css",
             "capture-worklet.js",
@@ -112,6 +116,138 @@ def test_ui_assets_and_metadata_do_not_load_real_models(tmp_path):
         assert status["mode"] == "mock"
         assert not status["microphone_available"]
         assert status["scenario_available"]
+        assert status["host"]["os"]
+        assert status["host"]["architecture"]
+        assert "real ASR" in status["microphone_reason"]
+        assert "--config configs/" in status["launch_command"]
+        assert "Real microphone" in client.get("/").text
+        assert "Run with real ASR" in client.get("/setup").text
+
+
+def test_real_microphone_metadata_exposes_worker_and_device_without_loading_models():
+    from core.config import load_config
+
+    with TestClient(
+        create_app(load_config(["configs/local.yaml", "configs/macos.yaml"]))
+    ) as client:
+        status = client.get("/api/status").json()
+        assert status["mode"] == "real"
+        assert status["microphone_available"]
+        assert not status["scenario_available"]
+        assert status["models"]["llm"]["device"] == "cpu"
+        assert status["models"]["asr"]["provider"] == "kyutai_rust"
+
+
+def test_microphone_websocket_reaches_kyutai_and_continues_during_playback(tmp_path, monkeypatch):
+    """Synthetic worker protocol + mock output; not a speech recognition measurement."""
+    monkeypatch.setenv("KYUTAI_API_KEY", "test-worker-token")
+    received = []
+
+    class WorkerSocket:
+        def __init__(self):
+            self.events = asyncio.Queue()
+
+        async def send(self, raw):
+            packet = msgpack.unpackb(raw, raw=False)
+            assert packet["type"] == "Audio"
+            assert len(packet["pcm"]) == 1920
+            received.append(packet["pcm"])
+            if len(received) == 1:
+                for event in (
+                    {"type": "Word", "text": "What is two plus two?", "start_time": 0},
+                    {"type": "EndWord", "stop_time": 0.08},
+                ):
+                    await self.events.put(msgpack.packb(event))
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            event = await self.events.get()
+            if event is None:
+                raise StopAsyncIteration
+            return event
+
+        async def close(self):
+            await self.events.put(None)
+
+    async def connect(url, **kwargs):
+        assert kwargs["additional_headers"]["kyutai-api-key"] == "test-worker-token"
+        return WorkerSocket()
+
+    monkeypatch.setattr("core.asr.kyutai.connect", connect)
+
+    config = Config.model_validate(
+        {"logging": {"trace_dir": tmp_path}, "models": {"asr": {"provider": "kyutai_rust"}}}
+    )
+    with TestClient(create_app(config)) as client:
+        with client.websocket_connect("/ws") as socket:
+            socket.send_json(
+                {"type": "start", "mode": "microphone", "sample_rate": 48000, "silence_ms": 160}
+            )
+            while socket.receive_json()["type"] != "ready":
+                pass
+            stopped = threading.Event()
+            failures = []
+
+            def capture():
+                try:
+                    sequence = 0
+                    while not stopped.is_set():
+                        pcm = np.full(960, 0.02 if sequence < 8 else 0, dtype=np.float32)
+                        socket.send_json(
+                            {
+                                "type": "mic",
+                                "version": 1,
+                                "seq": sequence,
+                                "capture_sample": sequence * 960,
+                                "pcm": encode_pcm(pcm),
+                            }
+                        )
+                        sequence += 1
+                        stopped.wait(0.02)
+                except Exception as exc:
+                    failures.append(exc)
+
+            thread = threading.Thread(target=capture)
+            thread.start()
+            first_playback_capture = None
+            try:
+                deadline = time.monotonic() + 8
+                while time.monotonic() < deadline:
+                    message = socket.receive_json()
+                    assert message["type"] != "error", message
+                    if message["type"] == "audio":
+                        if first_playback_capture is None:
+                            first_playback_capture = len(received)
+                        # Simulate a render boundary while the capture thread keeps sending.
+                        time.sleep(0.02)
+                        socket.send_json(
+                            {
+                                "type": "played",
+                                "gen_id": message["gen_id"],
+                                "seq": message["seq"],
+                            }
+                        )
+                    elif message["type"] == "control" and message["action"] == "flush":
+                        socket.send_json({"type": "flushed", "gen_id": message["gen_id"]})
+                    elif (
+                        first_playback_capture is not None
+                        and len(received) > first_playback_capture + 2
+                    ):
+                        break
+                assert first_playback_capture is not None
+                assert len(received) > first_playback_capture + 2
+                assert not failures
+            finally:
+                stopped.set()
+                thread.join(timeout=2)
+                socket.send_json({"type": "stop"})
+                from starlette.websockets import WebSocketDisconnect
+
+                with pytest.raises(WebSocketDisconnect):
+                    while True:
+                        socket.receive_json()
 
 
 def test_full_websocket_mock_flow_and_fresh_reconnect(tmp_path):

@@ -9,7 +9,7 @@ def phrase_from_draft(text: str, done: bool, config: Config) -> tuple[str, str]:
     """Prefer punctuation, otherwise a complete word boundary within spoken lead."""
     limit = max(1, int(config.buffers.text_lead_ms / 1000 * config.scheduler.words_per_second))
     matches = list(re.finditer(r"\S+\s+|\S+$", text))
-    complete = [m for m in matches if m.group().endswith(" ") or done]
+    complete = [m for m in matches if m.group()[-1].isspace() or done]
     if not complete:
         return "", text
     take = min(limit, len(complete))

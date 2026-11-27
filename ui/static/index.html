@@ -17,7 +17,14 @@
         <div class="panel-heading">Session setup <span class="small-tag">STAGE 1</span></div>
         <label for="source">Input source</label>
         <select id="source"><option value="scenario">Scripted mock scenario</option><option value="microphone">Live microphone</option></select>
+        <p id="input-help" class="hint"></p>
+        <label for="microphone-device">Microphone device</label>
+        <select id="microphone-device"><option value="">Default microphone</option></select>
+        <button id="check-microphone" class="mic-check">Check microphone</button>
+        <p id="microphone-check" class="hint" role="status">Local level check · no speech recognition or audio upload.</p>
         <div id="scenario-field"><label for="scenario">Scenario</label><select id="scenario"><option value="basic">Basic question</option></select></div>
+        <label for="session-duration">Session limit</label>
+        <select id="session-duration"><option value="0">Until Stop</option><option value="30">30-second test</option></select>
         <label for="silence">Silence before response <output id="silence-value" for="silence">640 ms</output></label>
         <input id="silence" type="range" min="160" max="2000" step="80" value="640">
         <p class="hint">Deterministic rules control when drafting, speech and interruption happen.</p>
@@ -36,6 +43,14 @@
     <main>
       <header><div><div class="eyebrow">CONVERSATION INFRASTRUCTURE</div><h1>Streaming duplex lab</h1><p>Listen, draft and speak. Inspect the flow before training.</p></div><span class="mode-pill">Streaming + rule-based</span></header>
       <div id="error" class="error" role="alert" hidden></div>
+      <section class="environment" aria-label="Environment and microphone setup">
+        <div><strong id="server-os">Detecting server OS…</strong><span id="browser-os"></span></div>
+        <p id="platform-note" class="hint"></p>
+        <details id="setup-guide"><summary>Real microphone setup and launch command</summary>
+          <p class="hint">Prepare model assets and start the Kyutai worker first. <a href="/setup" target="_blank" rel="noopener">Open setup guide</a></p>
+          <pre id="launch-command"></pre>
+        </details>
+      </section>
       <section class="session-strip" aria-label="Session status"><div><span id="status-dot" class="status-dot"></span><strong id="status" role="status">Connecting to local server…</strong></div><span id="profile" class="profile-label">Checking profile</span><span id="clock">00:00</span></section>
       <div id="mode-note" class="mode-note">The configured backend determines which inputs are available.</div>
 

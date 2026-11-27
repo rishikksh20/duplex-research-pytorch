@@ -61,6 +61,7 @@ def test_instruction_and_stale_semantic_vad_do_not_cut_short_wait():
 def test_phrase_boundaries_and_availability_flags():
     assert phrase_from_draft("Four. More", False, Config()) == ("Four.", "More")
     assert phrase_from_draft("incomple", False, Config()) == ("", "incomple")
+    assert phrase_from_draft("Two words\n", False, Config()) == ("Two words", "")
     state = State(last_speech_ns=time.monotonic_ns())
     values = feature_vector(state, time.monotonic_ns(), 24000)
     assert len(values) == len(FEATURE_NAMES)

@@ -1,4 +1,5 @@
 import { decodePCM, encodePCM, StreamingResampler } from "./audio-utils.js";
+import { browserOS, microphoneConstraints, microphoneError } from "./microphone.js";
 
 const $ = (id) => document.getElementById(id);
 const labels = { asr_first_partial_ms: "ASR first partial", llm_first_text_ms: "LLM first text",
@@ -11,6 +12,8 @@ let generation = 0, microphoneSequence = 0, microphoneSample = 0;
 let startedAt = 0, clockTimer, running = false, latestMetrics = {}, eventOrigin = null;
 let currentDraft = "", currentDraftGeneration = null, lastTranscript = "";
 let resampler, pendingAcks = new Map();
+let checkingMicrophone = false, audioEpoch = 0;
+let sessionTimer;
 const levels = { user: Array(100).fill(0), assistant: Array(100).fill(0) };
 
 function status(message, active = false) {
@@ -29,11 +32,16 @@ function send(message) {
   if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
 }
 function updateControls() {
-  $("start").disabled = running || !profile;
-  $("stop").disabled = !running;
-  $("interrupt").disabled = !running;
-  for (const id of ["source", "scenario", "silence"]) $(id).disabled = running;
+  const busy = running || checkingMicrophone;
+  const microphone = $("source").value === "microphone";
+  $("start").disabled = busy || !profile || (microphone && !profile.microphone_available);
+  $("stop").disabled = !busy;
+  $("interrupt").disabled = !running || socket?.readyState !== WebSocket.OPEN;
+  $("check-microphone").disabled = busy || !profile;
+  for (const id of ["source", "scenario", "silence", "microphone-device", "session-duration"]) $(id).disabled = busy;
   $("scenario-field").hidden = $("source").value !== "scenario";
+  $("input-help").textContent = microphone ? profile?.microphone_reason || "Loading profile…"
+    : "Scripted input. Use Check microphone to test your input device locally.";
 }
 function drawWave(channel, level) {
   levels[channel].push(Math.min(1, level * 5));
@@ -129,33 +137,63 @@ function acknowledgeRendered(message) {
   pendingAcks.set(message.seq, { gen: message.gen_id, promise, resolve, timer });
 }
 
-async function prepareAudio(microphone) {
+async function refreshMicrophones() {
+  if (!navigator.mediaDevices?.enumerateDevices) return;
+  const selected = $("microphone-device").value;
+  const devices = (await navigator.mediaDevices.enumerateDevices()).filter((item) => item.kind === "audioinput");
+  $("microphone-device").replaceChildren(new Option("Default microphone", ""),
+    ...devices.filter((item) => item.deviceId && item.deviceId !== "default").map((item, index) =>
+      new Option(item.label || `Microphone ${index + 1}`, item.deviceId)));
+  if ([...$("microphone-device").options].some((option) => option.value === selected)) {
+    $("microphone-device").value = selected;
+  }
+}
+
+async function prepareAudio(microphone, epoch) {
+  const ensureActive = () => {
+    if (epoch !== audioEpoch) throw new DOMException("Audio setup cancelled", "AbortError");
+  };
   if (!window.isSecureContext) throw new Error("Microphone/audio worklets require localhost or HTTPS.");
   const AudioContextClass = window.AudioContext || window.webkitAudioContext;
   if (!AudioContextClass) throw new Error("This browser does not support Web Audio.");
+  if (microphone && !navigator.mediaDevices?.getUserMedia) {
+    throw new Error("Microphone capture is unavailable. Open this page on localhost in a browser with microphone support.");
+  }
   context = new AudioContextClass();
-  await context.resume();
+  // Request permission and unlock audio directly from the click (including Safari).
+  const resume = context.resume();
+  const stream = microphone ? navigator.mediaDevices.getUserMedia(
+    microphoneConstraints($("microphone-device").value)).then((result) => {
+      if (epoch !== audioEpoch) {
+        result.getTracks().forEach((track) => track.stop());
+        throw new DOMException("Microphone request cancelled", "AbortError");
+      }
+      mediaStream = result;
+      return result;
+    }) : Promise.resolve(null);
+  await Promise.all([resume, stream]);
+  ensureActive();
   if (!context.audioWorklet) throw new Error("This browser does not support audio worklets.");
   await context.audioWorklet.addModule("/static/playback-worklet.js");
+  ensureActive();
   playbackNode = new AudioWorkletNode(context, "duplex-playback", {
     outputChannelCount: [1], processorOptions: { maxMs: profile.audio_max_ms },
   });
   playbackNode.connect(context.destination);
   playbackNode.port.onmessage = async ({ data }) => {
+    if (epoch !== audioEpoch) return;
     if (data.type === "played") acknowledgeRendered(data);
     else if (data.type === "flushed") {
       await Promise.all([...pendingAcks.values()].filter((ack) => ack.gen < data.gen_id).map((ack) => ack.promise));
-      send(data);
+      if (epoch === audioEpoch) send(data);
     } else if (data.type === "error") {
       showError(data.message); stopSession();
     }
   };
   resampler = new StreamingResampler(24000, context.sampleRate);
   if (microphone) {
-    mediaStream = await navigator.mediaDevices.getUserMedia({ audio: {
-      channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true,
-    }});
     await context.audioWorklet.addModule("/static/capture-worklet.js");
+    ensureActive();
     captureNode = new AudioWorkletNode(context, "duplex-capture", {
       processorOptions: { frameMs: profile.frame_ms }, outputChannelCount: [1],
     });
@@ -163,7 +201,16 @@ async function prepareAudio(microphone) {
     microphoneSource = context.createMediaStreamSource(mediaStream);
     mutedSink = context.createGain(); mutedSink.gain.value = 0;
     captureNode.connect(mutedSink).connect(context.destination);
+    const track = mediaStream.getAudioTracks()[0];
+    if (!track || track.readyState !== "live") throw new Error("The microphone is not active. Check the input device and retry.");
+    track.onended = () => { showError("Microphone disconnected. Reconnect it and start a new session."); stopSession(); };
+    $("microphone-check").textContent = `${track.label || "Microphone"} · ${context.sampleRate} Hz · ${checkingMicrophone ? "local check only; no recognition or upload" : "ready for capture"}`;
+    refreshMicrophones().catch(showError);
     captureNode.port.onmessage = ({ data }) => {
+      if (epoch !== audioEpoch) return;
+      const rms = Math.sqrt(data.reduce((sum, value) => sum + value * value, 0) / data.length);
+      drawWave("user", rms);
+      if (checkingMicrophone) return;
       if (socket?.readyState !== WebSocket.OPEN || !running) return;
       if (socket.bufferedAmount > 1024 * 1024) {
         showError("Microphone transport is overloaded; session stopped instead of dropping frames.");
@@ -177,24 +224,46 @@ async function prepareAudio(microphone) {
 }
 
 async function cleanupAudio() {
+  ++audioEpoch;
   for (const node of [captureNode, playbackNode]) {
     if (node) { node.port.onmessage = null; node.port.close(); }
   }
   microphoneSource?.disconnect(); captureNode?.disconnect(); mutedSink?.disconnect();
-  playbackNode?.disconnect(); mediaStream?.getTracks().forEach((track) => track.stop());
+  playbackNode?.disconnect(); mediaStream?.getTracks().forEach((track) => { track.onended = null; track.stop(); });
   for (const ack of pendingAcks.values()) { clearTimeout(ack.timer); ack.resolve(); }
   pendingAcks.clear();
-  if (context && context.state !== "closed") await context.close();
+  const closingContext = context;
   context = null; microphoneSource = captureNode = mutedSink = playbackNode = mediaStream = null;
-  clearInterval(clockTimer); running = false;
+  clearInterval(clockTimer); clearTimeout(sessionTimer); running = checkingMicrophone = false;
   $("mic-state").textContent = "Inactive";
   $("asr-badge").textContent = "STOPPED";
   $("llm-badge").textContent = $("tts-badge").textContent = "IDLE";
   drawWave("user", 0); drawWave("assistant", 0); updateControls();
+  $("microphone-check").textContent = "Microphone released. Local check sends no audio to the server.";
+  if (closingContext && closingContext.state !== "closed") await closingContext.close();
+}
+
+async function checkMicrophone() {
+  $("error").hidden = true;
+  checkingMicrophone = true;
+  const epoch = ++audioEpoch;
+  updateControls(); status("Requesting microphone access…");
+  try {
+    await prepareAudio(true, epoch);
+    if (epoch !== audioEpoch) return;
+    microphoneSource.connect(captureNode);
+    $("mic-state").textContent = "Local check · no recognition";
+    status("Microphone check · speak and watch the input level", true);
+  } catch (error) {
+    if (epoch !== audioEpoch) return;
+    showError(microphoneError(error)); status("Microphone check failed");
+    await cleanupAudio();
+  }
 }
 
 async function startSession() {
   $("error").hidden = true; running = true; updateControls();
+  const epoch = ++audioEpoch;
   currentDraft = ""; currentDraftGeneration = null; lastTranscript = "";
   latestMetrics = {}; pendingAcks.clear(); generation = 0;
   microphoneSequence = microphoneSample = 0; eventOrigin = null;
@@ -205,13 +274,15 @@ async function startSession() {
   updateMetrics({}); status("Preparing browser audio…");
   try {
     const microphone = $("source").value === "microphone";
-    await prepareAudio(microphone);
+    await prepareAudio(microphone, epoch);
+    if (epoch !== audioEpoch) return;
     const scheme = location.protocol === "https:" ? "wss" : "ws";
     socket = new WebSocket(`${scheme}://${location.host}/ws`);
-    socket.onopen = () => send({ type: "start", version: 1, mode: $("source").value,
+    socket.onopen = () => { updateControls(); send({ type: "start", version: 1, mode: $("source").value,
       scenario: $("scenario").value, sample_rate: context.sampleRate,
-      silence_ms: Number($("silence").value) });
+      silence_ms: Number($("silence").value) }); };
     socket.onmessage = ({ data }) => {
+      if (epoch !== audioEpoch) return;
       try {
         const message = JSON.parse(data);
         if (message.type === "status") status(message.message);
@@ -221,6 +292,8 @@ async function startSession() {
           $("mic-state").textContent = microphone ? "Active throughout output" : "Scripted input";
           $("trace").textContent = message.trace;
           if (microphone) microphoneSource.connect(captureNode);
+          const limit = Number($("session-duration").value);
+          if (limit) sessionTimer = setTimeout(stopSession, limit * 1000);
           clockTimer = setInterval(() => {
             const seconds = Math.floor((performance.now()-startedAt)/1000);
             $("clock").textContent = `${String(Math.floor(seconds/60)).padStart(2,"0")}:${String(seconds%60).padStart(2,"0")}`;
@@ -240,24 +313,29 @@ async function startSession() {
         } else if (message.type === "error") { showError(message.message); status("Session failed"); }
       } catch (error) { showError(error); stopSession(); }
     };
-    socket.onerror = () => { showError("WebSocket connection failed. Check the local Python server."); };
+    socket.onerror = () => {
+      if (epoch === audioEpoch) showError("WebSocket connection failed. Check the local Python server.");
+    };
     socket.onclose = async () => {
+      if (epoch !== audioEpoch) return;
       if (!$("error").hidden) status("Session failed");
       else if ($("status").textContent !== "Scenario complete") status("Session stopped");
       await cleanupAudio();
     };
-  } catch (error) { showError(error); status("Unable to start"); await cleanupAudio(); }
+  } catch (error) {
+    if (epoch !== audioEpoch) return;
+    showError(microphoneError(error)); status("Unable to start"); await cleanupAudio();
+  }
 }
 function stopSession() {
   microphoneSource?.disconnect();
   playbackNode?.port.postMessage({ action: "pause", gen_id: generation });
-  send({ type: "stop" }); status("Stopping session…");
-  if (!socket || socket.readyState !== WebSocket.OPEN) {
-    socket?.close(); cleanupAudio();
-  }
+  send({ type: "stop" }); socket?.close();
+  status("Session stopped"); cleanupAudio().catch(showError);
 }
 
 $("start").addEventListener("click", startSession);
+$("check-microphone").addEventListener("click", checkMicrophone);
 $("stop").addEventListener("click", stopSession);
 $("interrupt").addEventListener("click", () => send({ type: "interrupt" }));
 $("source").addEventListener("change", updateControls);
@@ -269,7 +347,7 @@ $("download").addEventListener("click", () => {
   const link = document.createElement("a"); link.href = URL.createObjectURL(blob);
   link.download = "duplex-session.json"; link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 });
-window.addEventListener("pagehide", () => { send({ type: "stop" }); socket?.close(); mediaStream?.getTracks().forEach((track) => track.stop()); });
+window.addEventListener("pagehide", () => { send({ type: "stop" }); socket?.close(); cleanupAudio(); });
 
 try {
   const response = await fetch("/api/status");
@@ -277,11 +355,17 @@ try {
   profile = await response.json();
   for (const name of ["asr", "llm", "tts"]) {
     const model = profile.models[name];
-    $(`${name}-model`).textContent = model.provider === "mock" ? "Mock · scripted fixture" : `${model.id || model.provider} · ${model.provider}`;
+    $(`${name}-model`).textContent = model.provider === "mock" ? "Mock · scripted fixture" : `${model.id || model.provider} · ${model.provider} · ${model.device}${name === "asr" ? " (worker setting)" : ""}`;
   }
   $("source").options[0].disabled = !profile.scenario_available;
-  $("source").options[1].disabled = !profile.microphone_available;
   $("source").value = profile.scenario_available ? "scenario" : "microphone";
+  $("server-os").textContent = `Server: ${profile.host.os} ${profile.host.version} · ${profile.host.architecture}`;
+  $("browser-os").textContent = `Browser: ${browserOS()}`;
+  $("platform-note").textContent = profile.host.issues.length ? profile.host.issues.join(" ")
+    : `Recommended CPU overlay: ${profile.host.recommended_overlay}. ASR device is configured in the external worker; model readiness is checked at session start.`;
+  $("launch-command").textContent = profile.launch_command;
+  $("setup-guide").open = !profile.microphone_available || profile.host.issues.length > 0;
+  refreshMicrophones().catch(() => {});
   $("scenario").replaceChildren(...profile.scenarios.map((name) => {
     const option = document.createElement("option"); option.value = name;
     option.textContent = scenarioNames[name] || name; return option;

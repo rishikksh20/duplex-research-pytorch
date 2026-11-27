@@ -1,0 +1,8 @@
+# Explicit Apple Silicon CPU baseline. Apply AFTER local.yaml and resolved overlays.
+# ASR device describes the external worker; start that worker with --cpu as well.
+# No model replacement, automatic device fallback, or MPS compatibility claim.
+models:
+  asr: {device: cpu}
+  acoustic: {device: cpu}
+  llm: {device: cpu, dtype: float32}
+  tts: {device: cpu}

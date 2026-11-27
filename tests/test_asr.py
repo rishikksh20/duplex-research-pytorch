@@ -47,6 +47,8 @@ def test_protocol_alignment_vad_and_boundaries():
     assert bad.probabilities == ()
     assert not adapter.capabilities.semantic_vad
     assert adapter.normalize({"type": "Marker", "id": 7}, now).metadata["id"] == 7
+    with pytest.raises(RuntimeError, match="no free channels"):
+        adapter.normalize({"type": "Error", "message": "no free channels"}, now)
 
 
 async def test_mock_arrival_does_not_expose_future_words():

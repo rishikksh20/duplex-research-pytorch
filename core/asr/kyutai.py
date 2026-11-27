@@ -86,6 +86,8 @@ class KyutaiASR:
 
     def normalize(self, data: dict, observed_ns: int) -> ASREvent:
         kind = data.get("type")
+        if kind == "Error":
+            raise RuntimeError(f"Kyutai worker error: {data.get('message', 'unspecified error')}")
         common = {"observed_ns": observed_ns, "epoch": self.epoch}
         if kind == "Word":
             return ASREvent(

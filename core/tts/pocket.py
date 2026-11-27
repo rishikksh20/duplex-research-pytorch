@@ -21,6 +21,11 @@ class PocketTTS:
 
         kwargs = {"config": self.config.config_path} if self.config.config_path else {}
         self.model = TTSModel.load_model(**kwargs).eval().requires_grad_(False)
+        if not self.model.has_voice_cloning:
+            raise RuntimeError(
+                "Pocket substituted another checkpoint after a load failure. "
+                "Prepare an explicit local checkpoint config; automatic fallback is unsupported."
+            )
         self.voice = self.model.get_state_for_audio_prompt(self.config.voice)
         self.sample_rate = self.model.sample_rate
 
@@ -29,7 +34,10 @@ class PocketTTS:
             import torch
 
             # Voice state contains mutable decoder state; isolate every request.
-            with torch.inference_mode():
+            # Pocket creates a second generation thread. Its mutable caches must be
+            # ordinary tensors: inference_mode is thread-local and does not reach
+            # that thread. Frozen weights + no_grad preserve inference semantics.
+            with torch.no_grad():
                 chunks = self.model.generate_audio_stream(copy.deepcopy(self.voice), phrase)
                 try:
                     for chunk in chunks:

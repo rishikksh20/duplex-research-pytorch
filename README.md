@@ -34,6 +34,18 @@ watch partial ASR text, LLM drafts, committed/played phrases, rule decisions,
 waveforms, queue depth, and measured latency. See [the UI guide](ui/README.md) for
 real-microphone setup, timing definitions, and protocol details.
 
+To check a real input device immediately, click **Check microphone** and watch
+the input level, then **Stop**. This works in mock mode without uploading or
+transcribing audio. **Live microphone** transcription needs the real specialists
+and running Kyutai worker. The UI now displays the detected server/browser OS and
+explains this setup instead of leaving the microphone option unavailable.
+For **Apple Silicon MacBooks**, follow the [macOS setup](ui/README.md#macos--macbook-apple-silicon)
+and apply `configs/macos.yaml` after the real-model overlays. The macOS baseline
+uses CPU explicitly; the default real-model profile assumes CUDA.
+For an explicitly selected smaller real LLM with Metal/MPS on a 16 GB Mac, see
+[the compact real-demo profile](ui/README.md#smaller-real-demo-on-a-16-gb-mac).
+Select **30-second test** in the UI for automatic session shutdown.
+
 The default profile downloads **no model weights**. Its ASR emits explicitly
 scripted fixture events, its LLM emits fixture text, and its TTS produces tones.
 File/scenario inference uses a real-time playback simulator. It writes traces
@@ -71,7 +83,7 @@ ui/                    local FastAPI/WebSocket server and buildless browser UI
   tests/               dependency-free JavaScript audio tests
 script/                asset preparation, specialist smoke tests, VAP export
 benchmarks/            Stage 1 scenario runner and trace summaries
-configs/               mock, local real-model, CPU, and VAP profiles
+configs/               mock, local real-model, CPU/macOS, browser, and VAP profiles
 data/scenarios/        synthetic activity/ASR-arrival fixtures
 assets/                ignored local assets and manifests
 tests/                 configuration, protocol, timing, cancellation invariants
@@ -120,6 +132,13 @@ The model profile uses `LiquidAI/LFM3-1.7B` with its chat template. Custom code 
 enabled only in `configs/local.yaml`; review the pinned model code before use.
 CPU inference is an explicit `configs/cpu.yaml` overlay; no automatic offload or
 quantization occurs. ASR plus BF16 LLM co-residency is not guaranteed on an 8 GB GPU.
+On macOS use `configs/macos.yaml` for the explicit float32 LLM/CPU specialist
+baseline and start the external Kyutai worker with `--cpu`. The adapter's ASR
+device field is descriptive and does not switch a remote worker. The current
+model lock targets Apple Silicon on macOS 14+; Intel macOS real-model installs
+need a separately resolved compatible environment. The mock/browser demo has no
+PyTorch dependency. MPS availability is checked if explicitly requested, and
+unsupported kernels still fail; availability alone does not validate a model.
 
 ### 1. Prepare Pocket and immutable model assets
 
@@ -155,6 +174,8 @@ Rust/CUDA toolchain. Start from that revision's
 `configs/config-stt-en_fr-hf.toml`: set `batch_size=1`, review auth/logging, and
 point the model, tokenizer, and Mimi entries at the pinned Candle files. The
 application YAML is **not** an upstream server TOML.
+
+For the macOS CPU build and worker flags, see the [macOS instructions](ui/README.md#macos--macbook-apple-silicon).
 
 ```bash
 moshi-server worker --config /absolute/path/to/reviewed-worker.toml

@@ -94,6 +94,13 @@ th:first-child, td:first-child { text-align: left; }
 footer { color: #7388a3; display: flex; justify-content: space-between; align-items: center; margin-top: 22px; gap: 14px; font-size: .75rem; }
 .text-button { border: 0; background: transparent; font-size: .75rem; color: #97c7bd; padding: 5px 0; font-weight: 500; }
 .error { border: 1px solid #91444f; background: #36202a; color: #ffb9bd; border-radius: 9px; padding: 15px; margin-bottom: 18px; font-size: .875rem; line-height: 1.6; }
+.environment { background: #131c2a; border: 1px solid var(--line); border-radius: 10px; padding: 15px 18px; margin-bottom: 18px; font-size: .8125rem; min-width: 0; }
+.environment > div { display: flex; gap: 10px 24px; flex-wrap: wrap; }
+.environment span { color: var(--muted); }
+.environment summary { cursor: pointer; color: #9ddfce; }
+.environment a { color: #9ddfce; }
+.environment pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .8125rem; line-height: 1.7; margin-bottom: 0; }
+.mic-check { width: 100%; margin-top: 10px; }
 [hidden] { display: none !important; }
 @media (max-width: 1200px) { main { padding: 30px 22px; }.shell { grid-template-columns: 250px minmax(0, 1fr); }.stage-head { flex-wrap: wrap; }.state-tag { display: none; }.metric { padding: 17px 12px; }.metric > div span { display: none; }.metric strong { font-size: 1.6rem; } }
 @media (max-width: 950px) { .shell { grid-template-columns: 1fr; }.sidebar { display: grid; grid-template-columns: 1fr 1fr; padding: 20px; gap: 18px; border-right: 0; border-bottom: 1px solid var(--line); }.brand { grid-column: 1 / -1; }.sidebar > .section-label, .nav-item, .sidebar-foot { display: none; }.session-panel { padding: 0; border: 0; }.model-panel { border: 0; padding: 0 0 0 20px; }.panel-heading { margin: 0; }.metrics { margin-top: 0; } }

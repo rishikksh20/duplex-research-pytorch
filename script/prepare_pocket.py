@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from importlib.resources import files
 from pathlib import Path
 
 import yaml
@@ -37,9 +38,21 @@ def freeze_reference(value, references, api):
     return value
 
 
+def preset_only_config(config: dict) -> dict:
+    checkpoint = config.get("weights_path_without_voice_cloning")
+    if not checkpoint:
+        raise ValueError("This Pocket variant does not declare a preset-only checkpoint")
+    return {**config, "weights_path": checkpoint, "weights_path_without_voice_cloning": None}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--voice", default="alba")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--config", help="Explicit local Pocket YAML")
+    source.add_argument(
+        "--preset-only", action="store_true", help="Select public preset voice weights"
+    )
     parser.add_argument("--output-dir", default="assets/pocket")
     parser.add_argument("--overlay", default="configs/resolved-pocket.yaml")
     args = parser.parse_args()
@@ -47,7 +60,21 @@ def main():
 
     output = Path(args.output_dir).resolve()
     output.mkdir(parents=True, exist_ok=True)
-    model = TTSModel.load_model()
+    if args.preset_only:
+        from pocket_tts.models.tts_model import DEFAULT_VARIANT
+
+        preset = yaml.safe_load(
+            files("pocket_tts").joinpath(f"config/{DEFAULT_VARIANT}.yaml").read_text()
+        )
+        path = output / "preset-source.yaml"
+        path.write_text(yaml.safe_dump(preset_only_config(preset)))
+        args.config = str(path)
+    model = TTSModel.load_model(**({"config": args.config} if args.config else {}))
+    if not model.has_voice_cloning:
+        raise RuntimeError(
+            "Pocket substituted its preset-only checkpoint after a load failure. "
+            "Select that checkpoint explicitly with --config or authenticate for the requested one."
+        )
     voice = model.get_state_for_audio_prompt(args.voice)
     export_model_state(voice, str(output / "voice.safetensors"))
     references = []

@@ -8,6 +8,7 @@ import pytest
 from core.config import Config
 from core.duplex import DuplexEngine
 from core.interfaces import ASREvent
+from core.llm.mock import MockLLM
 from core.playback import Packet, SimulatedPlayback
 from core.policy.actions import Decision
 from core.registry import build_specialists
@@ -41,6 +42,38 @@ async def test_continuous_capture_and_played_history(tmp_path):
     ]
     assert any(event["kind"] == "capture" and event["during_playback"] for event in events)
     assert list(engine.trace.path.glob("features-*.npz"))
+
+
+async def test_leading_space_llm_chunks_do_not_deadlock_phrase_commitment(tmp_path):
+    class LeadingSpaceLLM(MockLLM):
+        async def stream(self, messages, gen_id, max_tokens):
+            for chunk in ("I", " am", " a", " helpful", " assistant", "."):
+                await asyncio.sleep(0.01)
+                if gen_id in self.cancelled:
+                    break
+                yield chunk
+
+    config = config_at(tmp_path)
+    scenario = load_scenario("data/scenarios/basic.json")
+    models = build_specialists(config, scenario["events"])
+    models.llm = LeadingSpaceLLM()
+    engine = DuplexEngine(config, models)
+    try:
+        await engine.start()
+        await replay_scenario(engine, scenario)
+        await engine.finish_input()
+        await engine.wait_idle(4)
+        played = [item["content"] for item in engine.state.history if item["role"] == "assistant"]
+        assert " ".join(played) == "I am a helpful assistant."
+    finally:
+        await engine.close()
+
+
+def test_unfinishable_word_exhaustion_fails_instead_of_hanging(tmp_path):
+    engine = DuplexEngine(config_at(tmp_path))
+    engine.state.draft = "x" * 100
+    with pytest.raises(RuntimeError, match="Draft budget exhausted"):
+        engine._update_draft_space()
 
 
 async def test_stale_pcm_rejected_and_unplayed_text_never_enters_history(tmp_path):

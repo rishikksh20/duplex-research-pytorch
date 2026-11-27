@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import random
+import re
 import sys
 import time
 from dataclasses import asdict
@@ -361,15 +362,22 @@ class DuplexEngine:
         return self.config.buffers.audio_max_ms * self.config.audio.wire_hz // 1000
 
     def _update_draft_space(self):
-        words = len(self.state.draft.split())
+        # HF streamers may prefix the next chunk with its word separator. Leave
+        # room for the unfinished final word so phrase commitment can progress.
+        words = len(re.findall(r"\S+\s+", self.state.draft))
         max_words = max(
             1, int(self.config.buffers.text_lead_ms / 1000 * self.config.scheduler.words_per_second)
         )
         # Conservative byte proxy also bounds unusually long words/token chunks.
+        byte_limit = len(self.state.draft.encode()) >= self.config.buffers.draft_tokens * 4
         if (
-            words >= max_words
-            or len(self.state.draft.encode()) >= self.config.buffers.draft_tokens * 4
+            byte_limit
+            and not phrase_from_draft(self.state.draft, self.state.generation_done, self.config)[0]
         ):
+            raise RuntimeError(
+                "Draft budget exhausted before a complete phrase; increase buffers.draft_tokens"
+            )
+        if words >= max_words or byte_limit:
             self.draft_space.clear()
         else:
             self.draft_space.set()

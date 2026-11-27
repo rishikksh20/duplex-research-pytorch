@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from core.config import Config, merge
 from core.duplex import DuplexEngine
 from core.registry import build_specialists
+from core.utils.platforms import host_profile
 from core.utils.replay import load_scenario, replay_scenario
 from ui.metrics import LatencyMetrics
 from ui.playback import BrowserPlayback, Outbox
@@ -60,16 +61,38 @@ def create_app(config: Config) -> FastAPI:
     async def index():
         return FileResponse(STATIC / "index.html")
 
+    @app.get("/setup")
+    async def setup():
+        return FileResponse(Path(__file__).parent / "README.md", media_type="text/plain")
+
     @app.get("/api/status")
     async def status():
+        host = host_profile(config)
         return {
             "mode": "mock" if mock else "mixed" if mixed else "real",
             "busy": app.state.busy,
             "microphone_available": config.models.asr.provider != "mock",
             "scenario_available": mock,
+            "host": host,
+            "microphone_reason": (
+                "Live transcription needs a real ASR profile. This launch uses scripted mock ASR. "
+                "Check your microphone below, then follow the real-model setup guide."
+                if config.models.asr.provider == "mock"
+                else "Speech recognition uses the configured Kyutai worker; it must be running."
+            ),
+            "launch_command": (
+                "uv run --extra ui --extra models python inference.py --ui "
+                "--config configs/local.yaml --config configs/resolved-pocket.yaml "
+                "--config configs/resolved-assets.yaml "
+                f"--config {host['recommended_overlay']} --config configs/browser.yaml"
+            ),
             "scenarios": sorted(scenarios),
             "models": {
-                name: {"provider": model.provider, "id": getattr(model, "id", None)}
+                name: {
+                    "provider": model.provider,
+                    "id": getattr(model, "id", None),
+                    "device": model.device,
+                }
                 for name, model in (
                     ("asr", config.models.asr),
                     ("llm", config.models.llm),

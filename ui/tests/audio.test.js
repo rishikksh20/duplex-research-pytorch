@@ -3,6 +3,26 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 import { encodePCM, decodePCM, StreamingResampler } from "../static/audio-utils.js";
+import { browserOS, microphoneConstraints, microphoneError } from "../static/microphone.js";
+
+test("OS detection distinguishes desktop macOS from iPad and other browser hosts", () => {
+  assert.equal(browserOS({ userAgentData: { platform: "macOS" } }), "macOS");
+  assert.equal(browserOS({ platform: "MacIntel", maxTouchPoints: 0 }), "macOS");
+  assert.equal(browserOS({ platform: "MacIntel", maxTouchPoints: 5 }), "iOS / iPadOS");
+  assert.equal(browserOS({ platform: "Win32" }), "Windows");
+  assert.equal(browserOS({ platform: "Linux", userAgent: "Android" }), "Android");
+  assert.equal(browserOS({ platform: "Linux" }), "Linux");
+});
+
+test("microphone requests honor the selected input and give actionable permission errors", () => {
+  assert.equal(microphoneConstraints("").audio.deviceId, undefined);
+  assert.deepEqual(microphoneConstraints("usb-mic").audio.deviceId, { exact: "usb-mic" });
+  assert.equal(microphoneConstraints("").audio.echoCancellation, true);
+  assert.match(microphoneError({ name: "NotAllowedError" }, "macOS"), /System Settings/);
+  assert.match(microphoneError({ name: "NotAllowedError" }, "Windows"), /privacy settings/);
+  assert.match(microphoneError({ name: "NotFoundError" }), /No microphone/);
+  assert.match(microphoneError({ name: "OverconstrainedError" }), /Default microphone/);
+});
 
 test("float32 protocol uses little endian and preserves audio", () => {
   const pcm = Float32Array.from([0, 0.2, -0.8, 1]);

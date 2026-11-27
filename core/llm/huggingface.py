@@ -2,6 +2,7 @@ import asyncio
 
 from core.config import LLMConfig
 from core.interfaces import Capabilities
+from core.utils.platforms import validate_torch_device
 from core.utils.workers import StreamWorker
 
 
@@ -18,8 +19,7 @@ class HuggingFaceLLM:
         import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
-        if self.config.device.startswith("cuda") and not torch.cuda.is_available():
-            raise RuntimeError("CUDA unavailable; explicitly select a CPU profile instead")
+        validate_torch_device(torch, self.config.device)
         kwargs = dict(
             revision=self.config.revision,
             code_revision=self.config.revision,
@@ -56,6 +56,7 @@ class HuggingFaceLLM:
                 add_generation_prompt=True,
                 return_dict=True,
                 return_tensors="pt",
+                enable_thinking=self.config.enable_thinking,
             ).to(self.model.device)
             max_new = min(max_tokens, self.config.max_new_tokens)
             if inputs["input_ids"].shape[-1] + max_new > self.config.context:

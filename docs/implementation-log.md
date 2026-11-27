@@ -236,3 +236,181 @@ used for implementation and preview.
   intentionally limited to the local single-user test harness. Production
   networking, deployment and trained conversational behavior remain later work.
 - Existing real-run asset manifests must be regenerated after the lockfile change.
+
+## 2026-11-28 00:18 +05:30 (Asia/Colombo) — Microphone diagnostics and macOS setup
+
+### Rationale
+
+The default browser launch selected mock ASR, so its disabled microphone option
+provided no way to check a real input device and little explanation of the
+required model setup. The real-model profile also selected CUDA, unsuitable for
+a MacBook. This follow-up remains within the Stage 1 browser/specialist harness.
+
+### Changes
+
+- Added **Check microphone** with device selection, actual captured input levels,
+  device name and AudioContext sample rate. It works in the mock demo without
+  opening a WebSocket/model session, uploading audio, or inventing transcription.
+  Live microphone selection now explains the real-ASR requirement and links to
+  preparation steps and an OS-specific launch command.
+- Requested microphone permission and resumed audio directly from the user
+  gesture. Added actionable permission/device errors, including the macOS privacy
+  settings path. Stop/disconnect releases tracks, worklet ports, nodes and the
+  audio context. An audio-attempt counter rejects callbacks from old sessions
+  and releases late streams when Stop occurs during a permission request.
+- Displayed detected server OS/version/architecture and browser OS separately.
+  Metadata now includes configured specialist devices and explains that the ASR
+  device belongs to the external worker. Detection recommends configuration
+  without silently selecting a model or device. The status/setup routes load no
+  weights and expose no credentials.
+- Added `configs/macos.yaml`: explicit CPU ASR-worker metadata, CPU acoustic/TTS,
+  and float32 CPU LLM, retaining all configured model identities. Added explicit
+  MPS availability checks alongside the existing CUDA guard; neither falls back.
+- Documented Apple Silicon launch/preparation, CPU-only Rust worker build and
+  `--cpu` invocation, microphone permissions, native versus browser audio
+  dependencies, Intel/current-lock limitations and real-model smoke commands.
+  `pyproject.toml` and `uv.lock` required no changes: existing extras already
+  resolve on the Apple Silicon host.
+
+### Checks
+
+| Check | Result |
+|---|---|
+| `uv run ruff check .` | Passed |
+| `uv run ruff format --check .` | Passed; 62 Python files |
+| `uv run pytest` | 46 passed |
+| `uv run --extra ui pytest` | 46 passed |
+| `node --test --test-isolation=none ui/tests/audio.test.js` | 6 passed |
+| Mock CLI inference | Completed; confirmed `Four.` |
+| Four Stage 1 mock benchmarks | Completed; zero capture gaps/overloads/faults |
+| Locked UI/model install dry run on Darwin arm64 | Resolved existing extras; no weights downloaded |
+| Actual Brave/Chromium worklets: local input check | Synthetic input meter/device discovery worked; no WebSocket opened |
+| Stop during pending permission, late grant and denied permission | Tracks/context released; macOS guidance displayed |
+| Browser scripted playback and cleanup | Confirmed played text and closed audio context |
+| Browser microphone → Kyutai adapter → mock LLM/TTS | Transcript/draft/playback ACKs, 65 continuous input frames and output interrupt passed |
+| Microphone session Stop, reload, fresh reconnect | Passed; tracks/context released and server session cleared |
+| Desktop and 390 px layout | Screenshots inspected; no horizontal overflow |
+| Browser JavaScript errors | None observed |
+
+The synthetic Python integration test sends 48 kHz microphone packets through the
+browser protocol, persistent resampler and real Kyutai adapter to a fake
+MessagePack socket while mock output plays. New tests cover profile preservation,
+unavailable-device failures, host detection, input constraints and permission
+guidance. Both full Python runs reported the existing upstream Starlette/httpx
+deprecation warning. The microphone integration test was additionally rerun after
+adding simulated render delay, and passed.
+
+Browser QA ran temporary Playwright scripts with the installed Brave browser on
+Darwin arm64, synthetic microphone input and an owned loopback test server. The
+full microphone flow used a synthetic Kyutai socket and clearly labelled mixed
+mock language/tone specialists. Temporary QA scripts/screenshots stayed outside
+the repository; traces/benchmark output remain ignored.
+
+### Limitations
+
+- Physical microphone/speaker behavior and real ASR/LLM/Pocket weights were not
+  tested. The model install check was a dependency dry run. Speech accuracy,
+  real-time performance, memory use and hardware acceptance gates remain pending.
+- The current locked PyTorch macOS wheels target Apple Silicon/macOS 14+. Intel
+  Macs can run the mock/browser harness; real models need a separately resolved
+  compatible environment. Metal/MPS model kernel compatibility is not claimed.
+- The external Rust worker must be built/configured for the intended device and
+  matching pinned assets. Changing its descriptive app device field cannot
+  reconfigure that process. Browser AEC remains best effort.
+- Audio starts flowing into ASR after the server's ready message. Users should
+  wait for the Listening status; the local check is not a transcription service.
+  No model/policy training or production deployment was introduced.
+
+
+## 2026-11-28 00:55 +05:30 (Asia/Colombo) — Real microphone trial and macOS runtime fixes
+
+### Rationale
+
+The user requested actual speech input/output in a 30-second online demo. The
+running server on port 8765 still selected all three mock providers. No real
+model packages, prepared assets or Kyutai worker were installed. This follow-up
+prepared real specialists and exercised the physical MacBook Pro microphone,
+not a scripted transcript or synthetic microphone device.
+
+### Changes
+
+- Installed the existing locked model/UI extras; `pyproject.toml` and `uv.lock`
+  remain unchanged. Downloaded/pinned ASR, LFM3 and Pocket assets into an ignored
+  local setup; built official `moshi-server` at
+  `e6a55d2722a65870ef52a6c9f6ecfc0e90f38362`. The worker TOML topology came from
+  DSM revision `4c4f65e147df056adf3346290d64c7b9649b18c9`.
+- Added explicit `--config` and `--preset-only` Pocket preparation. The public
+  preset-only checkpoint was selected for Alba because the default voice-cloning
+  checkpoint was gated. Preparation/runtime reject upstream checkpoint
+  substitution instead of adopting an undisclosed fallback.
+- Fixed Pocket's real cache/thread failure: inference-mode tensors created in
+  the outer producer cannot be mutated in Pocket's internal generation thread.
+  Use `no_grad` for that adapter while retaining frozen/eval weights and the
+  backend's no-grad thread behavior. LLM inference-mode handling is preserved.
+  Added a real Torch tensor/thread regression test and voice-state isolation check.
+- Fixed a real decoder/phrase deadlock: HF's leading-space chunks such as `I`,
+  ` am` filled the word budget before the second word had a closing separator.
+  The reducer now counts completed words for backpressure, allowing one bounded
+  unfinished word. Phrase commitment accepts newline/other whitespace boundaries.
+  An unfinishable word exhausting the byte budget fails explicitly. Added an
+  end-to-end leading-space generation/playback regression test.
+- Added explicit `enable_thinking` chat-template configuration and applied the
+  configured CPU thread count in real LLM/TTS smoke tests. Kyutai protocol `Error`
+  messages now raise a worker fault rather than becoming inert protocol events.
+- Added `configs/macos-metal.yaml` for explicit ASR Metal + LLM MPS/FP16, retaining
+  CPU Pocket/acoustics. The external worker uses `dtype_override = "f16"` and a
+  Metal build without `--cpu`. No automatic device fallback was added.
+- Added `configs/demo-macos.yaml`, explicitly selecting
+  `Qwen/Qwen2.5-0.5B-Instruct` for a small real speech demo. LFM3 produced invalid,
+  repetitive text in direct CPU/MPS smoke tests and is not claimed validated.
+  The separate demo profile displays its actual Qwen identity in the UI. The
+  existing LFM2.5 cache contained revision metadata only, not model weights.
+- Added **Session limit → 30-second test**. The client timer starts after model
+  readiness and stops/releases capture and playback. Until Stop is still offered.
+  Updated setup instructions for public Pocket assets and the compact real demo.
+
+### Real checks and observed limitations
+
+The target was an Apple Silicon MacBook Pro with 16 GB RAM. GPU availability
+checks inside the filesystem sandbox returned unavailable; explicit checks in
+an approved host process confirmed MPS availability. Full-precision co-residency
+caused severe memory pressure and no useful live ASR result in an early trial.
+The explicit FP16 profile and smaller LLM avoided that condition.
+
+| Check | Result |
+|---|---|
+| Real Pocket synthesis after thread fix | 67,200 samples generated; first PCM about 201 ms in the standalone test |
+| Generated speech → real Kyutai Metal FP16 ASR | Actual words recognized; first word about 1,386 ms, total about 3,063 ms |
+| Real compact LLM smoke | Correctly generated `The capital of Japan is Tokyo.` |
+| 30-second browser timer | 29.98 seconds captured with continuous sample indices |
+| Physical microphone, repaired engine, Safari live conversation | 44.78 seconds captured; 45 ASR word events; 14 confirmed played phrases |
+| Capture during assistant playback in final run | 1,007 packets; ASR stayed connected |
+| Final live capture gaps / runtime faults | Zero / zero |
+| Final Stop | UI showed Session stopped, Microphone released, Inactive; server busy=false |
+| `uv run ruff check .` / `uv run ruff format --check .` | Passed; 63 Python files |
+| `uv run pytest` / `uv run --extra ui pytest` | 51 passed in each run |
+| `node --test --test-isolation=none ui/tests/audio.test.js` | 6 passed |
+| Mock CLI inference and four Stage 1 benchmarks after runtime fixes | Completed; zero capture gaps, overloads or runtime faults |
+
+The initial 30-second real trial exposed the leading-space decoder stall: speech
+was recognized but only `Yes, I` reached played history. The final successful
+Safari run used **Until Stop**, so it lasted **44.78 seconds**, not exactly the
+requested 30 seconds. It confirmed complete real responses, including
+`I am built by Alibaba Cloud.`, plus expected interruption markers while the
+user spoke over output. No raw microphone recording was saved. Private text
+traces are ignored under `runs/`; the final trace is
+`runs/20261128-005126-ee0321bc`.
+
+Final-run timing summaries: ASR first partial 2,387 ms (including initial user
+silence); LLM first-text p50/p95 183/1,009 ms; TTS first-PCM p50/p95 113/230 ms;
+turn-to-playback-ACK p50/p95 1,145/2,342 ms. ACKs are browser render estimates
+including return transit, not physical speaker-loopback measurements.
+
+Speech flow is demonstrated, not a general quality acceptance result. The small
+Qwen model hallucinated its model identity in one reply; the UI's configured
+provider/model labels are authoritative. Background audio and interruptions
+also affected recognition. LFM3 response quality, broader ASR accuracy, physical
+stop latency, AEC quality and all other unmeasured Stage 1 gates remain pending.
+Brave later displayed a blank page; the final working conversation used Safari.
+The real demo was left running on loopback port 8768 with an idle local worker;
+assets, manifests, credentials, build tools and run outputs were not committed.

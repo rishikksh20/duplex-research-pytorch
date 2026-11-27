@@ -17,6 +17,10 @@ from core.utils.audio import Framer, Resampler
 async def run(args):
     config = load_config(args.config or ["configs/mock.yaml"], args.set)
     verify_manifest(config)
+    if args.component in {"llm", "tts"}:
+        import torch
+
+        torch.set_num_threads(config.runtime.cpu_threads)
     models = build_specialists(config)
     if args.component == "acoustic":
         await asyncio.to_thread(models.acoustic.load)
