@@ -22,7 +22,9 @@ be changed explicitly. Device choices are remembered by this browser.
 | Component | CPU / NVIDIA CUDA | MLX on Apple Silicon |
 |---|---|---|
 | ASR | `openai/whisper-tiny.en` | `mlx-community/whisper-tiny.en-mlx` |
+| Streaming ASR | `nvidia/nemotron-speech-streaming-en-0.6b` | Not enabled in this demo |
 | LLM | `Qwen/Qwen2.5-0.5B-Instruct` | Same HF snapshot through MLX-LM |
+| LFM3 LLM | `LiquidAI/LFM3-1.7B` | Not enabled in this demo |
 | TTS | Public Pocket preset, Alba | `mlx-community/pocket-tts`, bundled Alba sidecar |
 
 This local Whisper path is **phrase buffered**: it emits text after a pause or
@@ -31,6 +33,46 @@ playback. It has neither Kyutai semantic VAD nor verified word alignment. Quiet
 windows are explicitly accounted for without inventing recognized words. Use
 the original Kyutai worker profiles below when testing that specialist's true
 streaming/semantic-VAD behavior. No model is silently substituted in those profiles.
+
+For Linux streaming tests, run the same command above and choose **Nemotron →
+CUDA**, **LFM3 1.7B → CUDA**, **Pocket → CPU**. No NeMo installation, ASR server,
+API key, or extra YAML is required. Defaults and saved choices remain explicit;
+choose the new models in their dropdowns. CPU is available for both checkpoints,
+but the CPU Nemotron feasibility run fell behind real time on this host.
+
+Nemotron uses native Transformers cache-aware RNN-T at 16 kHz internally. Capture
+remains continuous 24 kHz, with one persistent resampler and overlapping STFT
+windows. Its encoder consumes **80 ms chunks** after the initial frontend window.
+Text appears at lexical boundaries; an unfinished final word is closed after
+240 ms of quiet input in the interactive profile. This is distinct from the
+controller's 640 ms silence rule. Neither a word every 80 ms nor 80 ms end-to-end
+latency is promised. The controller waits for observed ASR processing progress
+and final-word completion before committing speech, so GPU recognition lag cannot
+authorize an incomplete speculative answer. Late punctuation attaches to the
+preceding user turn and cannot trigger another reply.
+
+Encoder attention/convolution caches and the decoder LSTM persist across chunks.
+Only the current encoder output is retained; an unbounded transcript of encoder
+features is not accumulated. This adapter exposes **no semantic VAD, ASR
+confidence, verified word alignment, or live flush**. Input-prefix sample bounds
+and emission-frame metadata are provenance, not word alignment. EOF-only padding
+is counted separately from real captured samples. Unsupported French/device
+profiles fail explicitly.
+
+LFM3 uses the native Transformers implementation and checkpoint chat template,
+`enable_thinking=False`, greedy decoding, a 1.1 repetition penalty and a bounded
+context/output budget. Reasoning tokens are filtered from speech even if emitted.
+Each new request has fresh complete hybrid-model cache state. Both new model
+revisions are pinned in the catalog and share their CPU/CUDA file cache. The
+Transformers 5.24.x range is pinned for the verified native streaming interfaces;
+the demo does not execute downloaded model Python files.
+
+Model references: [Nemotron card](https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b),
+[LFM3 card](https://huggingface.co/LiquidAI/LFM3-1.7B),
+[Kyutai STT card](https://huggingface.co/kyutai/stt-1b-en_fr).
+Kyutai's existing Rust/Candle backend also consumes 80 ms frames, with the 1B
+model's intentional 500 ms text delay and semantic-VAD/word-timing protocol.
+It remains an advanced profile; it was not added as a native Python UI selection.
 
 The server checks devices before downloading. CPU/CUDA share checkpoint files,
 not separate per-device copies. MLX speech models use converted formats; those
@@ -447,8 +489,10 @@ user message. Only complete, confirmed played phrases become assistant dialogue.
 The timeline shows Output stopped / Waiting for the new utterance, and the ASR
 badge shows RECOGNIZING while waiting for the correction.
 
-Whisper remains phrase buffered: the new words arrive after the user's pause and
-decoding, not at acoustic onset. Misrecognized country names or speaker echo can
+Whisper remains phrase buffered: its new words arrive after the user's pause and
+decoding. Nemotron provides incremental words with the progress checks described
+above. Neither recognizer returns corrected text at acoustic onset.
+Misrecognized country names or speaker echo can
 still affect the answer. Inspect the transcript, and use headphones for overlap
 tests. The corrected runtime does not hide ASR errors or mute capture during output.
 

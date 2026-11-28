@@ -25,6 +25,9 @@ class State:
     draft_revision: int = 0
     draft_text_length: int = 0
     capture_sample: int = 0
+    last_speech_sample: int = 0
+    asr_processed_sample: int = 0
+    asr_pending_word: bool = False
     user_text: str = ""
     recorded_user_length: int = 0
     draft: str = ""

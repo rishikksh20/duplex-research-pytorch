@@ -91,6 +91,8 @@ def create_app(config: Config, interactive: bool = False) -> FastAPI:
                 "Check your microphone below, then follow the real-model setup guide."
                 if config.models.asr.provider == "mock"
                 else "Speech recognition uses the configured Kyutai worker; it must be running."
+                if config.models.asr.provider == "kyutai_rust"
+                else f"Speech recognition uses the local {config.models.asr.provider} model."
             ),
             "launch_command": (
                 "uv run --extra ui --extra models --extra mlx python inference.py --ui"

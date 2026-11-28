@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 RUNTIME_ASSETS = ROOT / "assets" / "runtime"
 MODEL_FILES = [
     "*.json",
+    "*.jinja",
     "*.safetensors",
     "**/*.safetensors",
     "*.txt",

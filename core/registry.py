@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from core.acoustic import AcousticEncoder
 from core.asr.kyutai import KyutaiASR
 from core.asr.mock import MockASR
+from core.asr.nemotron import NemotronASR
 from core.asr.whisper import WhisperASR
 from core.config import Config
 from core.interfaces import ASR, LLM, TTS
@@ -31,6 +32,9 @@ def build_specialists(
     asr_factories = {
         "mock": lambda: MockASR(mock_events, runtime.queue_size),
         "kyutai_rust": lambda: KyutaiASR(config.models.asr, runtime.queue_size),
+        "nemotron": lambda: NemotronASR(
+            config.models.asr, runtime.queue_size, runtime.cancel_timeout_s
+        ),
         "whisper": lambda: WhisperASR(
             config.models.asr, runtime.queue_size, runtime.cancel_timeout_s
         ),

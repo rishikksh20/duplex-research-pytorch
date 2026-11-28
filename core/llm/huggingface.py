@@ -61,7 +61,33 @@ class HuggingFaceLLM:
                 def __call__(self, input_ids, scores, **kwargs):
                     return stop.is_set()
 
+            model_type = self.model.config.model_type
+            prefilled_reasoning = model_type == "lfm3" and self.config.enable_thinking
+
             class Streamer(TextStreamer):
+                def __init__(self, tokenizer, **kwargs):
+                    super().__init__(tokenizer, **kwargs)
+                    self.reasoning = prefilled_reasoning
+                    self.think_tokens = {}
+                    if model_type == "lfm3":
+                        for tag, opening in (("<think>", True), ("</think>", False)):
+                            ids = tokenizer.encode(tag, add_special_tokens=False)
+                            if len(ids) != 1:
+                                raise ValueError("LFM3 reasoning-token contract changed")
+                            self.think_tokens[ids[0]] = opening
+
+                def put(self, value):
+                    if self.skip_prompt and self.next_tokens_are_prompt:
+                        return super().put(value)
+                    if not self.think_tokens:
+                        return super().put(value)
+                    for token in value.reshape(-1):
+                        token_id = int(token.item())
+                        if token_id in self.think_tokens:
+                            self.reasoning = self.think_tokens[token_id]
+                        elif not self.reasoning:
+                            super().put(token.reshape(1))
+
                 def on_finalized_text(self, text, stream_end=False):
                     if text:
                         publish(text)
@@ -80,6 +106,7 @@ class HuggingFaceLLM:
             kwargs = dict(
                 max_new_tokens=max_new,
                 do_sample=self.config.temperature > 0,
+                repetition_penalty=self.config.repetition_penalty,
                 streamer=Streamer(self.tokenizer, skip_prompt=True, skip_special_tokens=True),
                 stopping_criteria=StoppingCriteriaList([Cancel()]),
                 pad_token_id=self.tokenizer.eos_token_id,

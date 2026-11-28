@@ -1,29 +1,20 @@
 """Local phrase-buffered Whisper demo ASR, with bounded continuous capture."""
 
-import asyncio
 import queue
 import time
 
 import numpy as np
 
 from core.config import ASRConfig
-from core.interfaces import ASREvent, Capabilities
-from core.utils.audio import Resampler, mono_float
+from core.interfaces import ASREvent
+from core.utils.asr_worker import QueuedASR
+from core.utils.audio import Resampler
 from core.utils.platforms import resolve_torch_dtype
-from core.utils.workers import StreamWorker
 
 
-class WhisperASR:
+class WhisperASR(QueuedASR):
     def __init__(self, config: ASRConfig, capacity=128, timeout_s=5):
-        self.config = config
-        self.capabilities = Capabilities(device=config.device)
-        self.input = queue.Queue(capacity)
-        self.queue = asyncio.Queue(capacity)
-        self.worker = StreamWorker(4, timeout_s)
-        self.received_samples = 0
-        self.finished = False
-        self.task = None
-        self.error = None
+        super().__init__(config, capacity, timeout_s)
 
     def _load(self):
         checkpoint = self.config.checkpoint_path or self.config.id
@@ -63,10 +54,6 @@ class WhisperASR:
             "word_alignment": False,
             "semantic_vad": False,
         }
-
-    async def start(self):
-        await asyncio.to_thread(self._load)
-        self.task = asyncio.create_task(self._receive(), name="local-whisper-asr")
 
     def _transcribe(self, pcm, stop):
         audio = Resampler(24000, 16000).push(pcm, last=True)
@@ -150,67 +137,8 @@ class WhisperASR:
             ):
                 emit()
 
-    async def _receive(self):
-        try:
-            async for event in self.worker.stream(-1, self._produce):
-                await self.queue.put(event)
-        except Exception as exc:
-            self.error = exc
-            await self.queue.put(exc)
-        finally:
-            await self.queue.put(None)
-
-    async def _put(self, frame):
-        while True:
-            if self.error:
-                raise self.error
-            if self.task and self.task.done():
-                raise RuntimeError("ASR worker has stopped; start a new session")
-            try:
-                self.input.put_nowait(frame)
-                return
-            except queue.Full:
-                await asyncio.sleep(0.005)
-
-    async def push(self, pcm, capture_sample):
-        if self.finished:
-            raise RuntimeError("ASR input is already finished")
-        if capture_sample != self.received_samples:
-            raise ValueError("ASR capture gap or duplicate")
-        pcm = mono_float(pcm).copy()
-        await self._put(pcm)
-        self.received_samples += len(pcm)
-
-    async def events(self):
-        while (event := await self.queue.get()) is not None:
-            if isinstance(event, Exception):
-                raise event
-            yield event
-
-    async def request_flush(self, boundary_sample):
-        return False
-
-    async def finish(self):
-        if not self.finished:
-            self.finished = True
-            await self._put(None)
-            if self.task:
-                await self.task
-
     async def close(self):
-        self.finished = True
-        self.worker.cancel(-1)
-        while not self.queue.empty():
-            self.queue.get_nowait()
-        if self.task:
-            self.task.cancel()
-            results = await asyncio.gather(self.task, return_exceptions=True)
-            for result in results:
-                if isinstance(result, Exception):
-                    raise result
-        await self.worker.close()
-        if self.worker.poisoned:
-            raise RuntimeError("ASR worker failed to stop; restart the session")
+        await super().close()
         if self.config.provider == "mlx_whisper" and getattr(self, "model", None) is not None:
             # Upstream caches one live model globally. Release our entry only after
             # its worker stops, so another session cannot inherit model state.

@@ -50,7 +50,7 @@ class WorkerConfig(Settings):
 
 
 class ASRConfig(Settings):
-    provider: Literal["mock", "kyutai_rust", "whisper", "mlx_whisper"] = "mock"
+    provider: Literal["mock", "kyutai_rust", "whisper", "mlx_whisper", "nemotron"] = "mock"
     id: str = "kyutai/stt-1b-en_fr"
     artifact: str = "kyutai/stt-1b-en_fr-candle"
     revision: str | None = None
@@ -62,6 +62,7 @@ class ASRConfig(Settings):
     api_key_env: str = "KYUTAI_API_KEY"
     sample_rate: Literal[24000] = 24000
     frame_ms: Literal[80] = 80
+    streaming_chunk_ms: Literal[80, 160, 560, 1120] = 80
     nominal_delay_ms: Positive = 500
     semantic_vad: SemanticVADConfig = Field(default_factory=SemanticVADConfig)
     flush: FlushConfig = Field(default_factory=FlushConfig)
@@ -102,6 +103,7 @@ class LLMConfig(Settings):
     context: Positive = 4096
     max_new_tokens: Positive = 256
     temperature: float = Field(default=0.2, ge=0)
+    repetition_penalty: float = Field(default=1, ge=1, le=2)
     revision: str | None = None
     trust_remote_code: bool = False
     local_files_only: bool = True
@@ -198,6 +200,8 @@ class Config(Settings):
             raise ValueError("Live flush is unverified for Stage 1; leave flush.enabled=false")
         if self.models.acoustic.provider == "vap" and not self.models.acoustic.checkpoint:
             raise ValueError("VAP requires a local checkpoint")
+        if self.models.asr.provider == "nemotron" and self.language != "en":
+            raise ValueError("This Nemotron checkpoint is English-only")
         if self.language != "en" and self.models.tts.provider in {"pocket", "pocket_mlx"}:
             raise ValueError(
                 "This Pocket voice profile is English-only; select a validated profile"

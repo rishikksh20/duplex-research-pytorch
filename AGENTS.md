@@ -17,6 +17,11 @@
   Local Whisper is phrase buffered and lacks Kyutai semantic VAD/alignment; label
   that difference. MLX means native MLX, never an alias for PyTorch MPS. Preserve
   the advanced Rust/Candle profiles and their stricter manifest checks.
+- Native Nemotron uses the verified Transformers streaming interfaces, persistent
+  resampling/STFT overlap and bounded encoder/LSTM state. Gate speech commitment
+  on observed ASR progress and final-word completion; audio chunk duration is not
+  word latency. Do not invent alignment or semantic VAD. Keep LFM3 reasoning
+  internal and preserve the full hybrid cache reset on a new request.
 - Put training/preparation helpers in `script/`; keep `inference.py` and `train.py`
   as repository-root entrypoints. Use `configs/`, `data/`, and `benchmarks/` for
   their respective artifacts. Stage 1 has no model or policy training.

@@ -35,6 +35,14 @@ The default models are **Whisper tiny.en**, **Qwen2.5-0.5B-Instruct** and public
 **Pocket/Alba**. Downloads happen only after **Start** or **Download / prepare**;
 progress and errors appear on the page. Unavailable devices are disabled.
 
+For native streaming ASR on Linux, select **Nemotron 0.6B → CUDA**,
+**Liquid LFM3 1.7B → CUDA**, and **Pocket → CPU** on the same page. Nemotron
+processes new audio in 80 ms encoder chunks and emits complete decoded words.
+The chunk duration is not a guarantee of 80 ms word or response latency.
+These two choices currently support CPU/CUDA; their MLX selection is disabled.
+LFM3 loads through native Transformers with thinking disabled and reasoning
+tokens excluded from speech. The exact checkpoint is `LiquidAI/LFM3-1.7B`.
+
 CPU and CUDA reuse the same pinned HF checkpoints. MLX runs on Apple Silicon
 with native MLX adapters; its converted speech checkpoints are cached separately,
 while Qwen reuses the same HF snapshot. The platform-marked `mlx` extra is a no-op
@@ -62,7 +70,7 @@ recognition accuracy, speech quality, or real-model latency.
 
 ```text
 core/
-  asr/                 local Whisper Torch/MLX, Kyutai Rust/Candle, mock ASR
+  asr/                 Nemotron streaming, Whisper Torch/MLX, Kyutai Rust/Candle, mock
   llm/                 frozen Hugging Face/PyTorch and MLX streaming LLMs, mock
   tts/                 frozen Pocket Torch/MLX streaming and mock
   policy/

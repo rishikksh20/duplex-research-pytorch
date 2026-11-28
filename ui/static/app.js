@@ -36,17 +36,27 @@ function text(id, value, placeholder = false) {
 function send(message) {
   if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
 }
+function supportsDevice(name, device) {
+  const model = modelOptions?.models[name].find((item) => item.id === $(`${name}-choice`).value);
+  return model?.devices?.includes(device) ?? true;
+}
 function updateControls() {
   const busy = running || checkingMicrophone || preparing;
   const microphone = $("source").value === "microphone";
   const unavailable = profile?.interactive && microphone && (!modelOptions || components.some(
-    (name) => !modelOptions.devices[$(`${name}-device`).value]?.available));
+    (name) => !modelOptions.devices[$(`${name}-device`).value]?.available
+      || !supportsDevice(name, $(`${name}-device`).value)));
   $("start").disabled = busy || !profile || unavailable || (microphone && !profile.microphone_available);
   $("stop").disabled = !busy;
   $("interrupt").disabled = !running || socket?.readyState !== WebSocket.OPEN;
   $("check-microphone").disabled = busy || !profile;
   for (const id of ["source", "scenario", "silence", "microphone-device", "session-duration"]) $(id).disabled = busy;
   for (const name of components) for (const suffix of ["choice", "device"]) $(`${name}-${suffix}`).disabled = busy;
+  if (modelOptions) for (const name of components) for (const option of $(`${name}-device`).options) {
+    const supported = supportsDevice(name, option.value);
+    option.disabled = !modelOptions.devices[option.value].available || !supported;
+    option.title = supported ? modelOptions.devices[option.value].reason : "This model supports CPU/CUDA in this demo.";
+  }
   $("prepare-models").disabled = busy || unavailable;
   $("model-picker").hidden = !profile?.interactive || !microphone;
   $("scenario-field").hidden = $("source").value !== "scenario";
@@ -91,6 +101,9 @@ async function setupModelPicker() {
       preparedId = null;
       try { localStorage.setItem("duplex-model-selection", JSON.stringify(modelSelection())); } catch { /* Storage is optional. */ }
       $("model-setup-status").textContent = "Selected models will be prepared on Start. Existing downloads are reused.";
+      if (!supportsDevice(name, device.value)) {
+        $("model-setup-status").textContent = "This model supports CPU/CUDA in this demo. Choose a supported device.";
+      }
       updateControls();
     };
     choice.addEventListener("change", changed); device.addEventListener("change", changed);

@@ -216,6 +216,7 @@ class DuplexEngine:
                     ):
                         self._pause(now, sample)
                 state.last_speech_ns = observed_ns
+                state.last_speech_sample = sample + len(pcm)
             state.user_active = active
             self.trace.write(
                 "capture",
@@ -230,14 +231,28 @@ class DuplexEngine:
                 raise ValueError("Future ASR observation rejected")
             self.trace.write("asr", event=asdict(event))
             if event.kind == "word":
-                state.user_text = (state.user_text + " " + event.text).strip()
+                previous_length = len(state.user_text)
+                punctuation = event.metadata.get("punctuation_only", False)
+                state.user_text = (
+                    state.user_text + ("" if punctuation else " ") + event.text
+                ).strip()
                 if len(state.user_text) > 16000:
                     raise RuntimeError(
                         "User transcript budget exceeded; finish/restart the session"
                     )
-                state.transcript_revision += 1
                 state.context_version += 1
                 state.last_word_ns = event.observed_ns
+                if punctuation:
+                    # Late punctuation belongs to the preceding user turn; it
+                    # must not become a new question or trigger a takeover.
+                    if state.recorded_user_length == previous_length:
+                        for message in reversed(state.history):
+                            if message["role"] == "user":
+                                message["content"] += event.text
+                                break
+                        state.recorded_user_length = len(state.user_text)
+                    return
+                state.transcript_revision += 1
                 if state.paused or state.waiting_for_asr:
                     source_end = event.metadata.get("audio_end_sample", event.end_sample)
                     if isinstance(source_end, int) and source_end <= state.pause_capture_sample:
@@ -257,6 +272,12 @@ class DuplexEngine:
                     state.draft_revision = state.transcript_revision
                     state.record_history("user", state.pending_user_text, state.gen_id)
                     state.recorded_user_length = len(state.user_text)
+            elif event.kind == "progress":
+                processed = event.metadata["audio_end_sample"]
+                if not state.asr_processed_sample <= processed <= state.capture_sample:
+                    raise ValueError("Invalid ASR progress outside captured audio")
+                state.asr_processed_sample = processed
+                state.asr_pending_word = bool(event.metadata["pending_word"])
             elif event.kind == "semantic_vad":
                 state.semantic_vad = event.probabilities
                 state.semantic_vad_ns = event.observed_ns

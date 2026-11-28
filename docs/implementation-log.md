@@ -730,3 +730,149 @@ retain their documented limitations. Restart the running Python server and reloa
 the page to use the fixes; existing checkpoint downloads are reused.
 The temporary validation server on port 8778 was shut down; other GPU processes
 and the user's running demo were left untouched.
+
+## 2026-11-28 16:30 Asia/Colombo — Fresh-input interruption handoff
+
+### Rationale and changes
+
+The failing trace showed two controller bugs: an acoustic takeover timeout
+regenerated the old question before corrected ASR arrived, and literal
+`[interrupted]` history content reached the LLM and speech. This is not required
+behavior of a cascade. Acoustic takeover now cancels and waits for fresh ASR;
+updated recognized input immediately supersedes active synthesis/playback.
+Pending synthesis and drafting can be interrupted before the first PCM packet.
+Capture bounds distinguish delayed recognition of old input from a new correction.
+
+Interruptions are structured history metadata. Prompt construction excludes these
+records, merges complete spoken fragments, and supplies correction guidance.
+Generation-aware history insertion keeps late played receipts before newer user
+turns. A streaming text guard removes the reserved interruption marker, including
+split-token variants, before commitment or TTS. UI history hides internal records
+and shows the waiting-for-recognition state. Pocket's non-thread-safe backend
+drains and discards a canceled phrase before reuse when native cancellation is
+unavailable. Specialists remain frozen; no policy training was added.
+
+### Checks and limitations
+
+- Ruff lint/format and offline lock checks passed. Both Python test commands
+  passed **101 tests**; browser audio tests passed **9 tests**. Regressions cover
+  late receipts, structured history, split markers, old captured audio, takeover
+  without text, corrections during playback, and Pocket cancellation/reuse.
+- Mock inference and all four Stage 1 benchmark scenarios completed with zero
+  capture gaps, overloads or runtime faults.
+- Cached CUDA Qwen prompt checks answered the corrected England question with
+  London for both partial and complete prior answers, without marker text.
+- A headless Chromium test fed generated question/correction speech through real
+  CUDA Whisper/Qwen and CPU Pocket. It recognized both phrases, interrupted the
+  India answer, and played `London is the capital of England.` Exactly two LLM
+  requests occurred: original question and correction. The corrected request
+  followed ASR availability by **46.6 ms**; there was no replay while waiting.
+  Capture continued for **182 packets during playback**, with no capture gaps
+  or runtime faults. Stop ended capture tracks and released the session.
+  Trace: `runs/20261128-144354-91cc06a6`; ignored reports are under
+  `runs/interruption-debug/`. The temporary port 8779 server was stopped.
+
+Whisper still waits for a buffered phrase; controller fixes do not remove that
+recognition delay. Generated input and headless playback do not validate a
+physical microphone, speaker echo, subjective speech quality or Mac/MLX hardware.
+Dependency declarations and the lockfile were unchanged for this correction.
+
+## 2026-11-28 16:48 Asia/Colombo — Native 80 ms ASR and LFM3 model choices
+
+### Rationale
+
+The user requested true streaming ASR instead of the phrase-buffered Whisper
+demo, and confirmed that the intended Liquid checkpoint was **LFM3-1.7B**.
+NVIDIA's model card and the installed Transformers APIs support cache-aware
+Nemotron streaming. This provides a local Python path without an ASR service,
+API credentials, NeMo dependency stack or new YAML preparation steps. Kyutai's
+existing Rust/Candle backend remains available for its semantic-VAD protocol;
+its 80 ms input frames have an intentional 500 ms text delay for the 1B model.
+
+### Changes
+
+- Added `core/asr/nemotron.py`: persistent 24-to-16 kHz resampling, STFT overlap
+  with correct first-window padding, native cached encoder calls and greedy RNN-T
+  decoding. Attention/convolution and fixed-size LSTM state persist across chunks;
+  only the current encoder outputs are retained. Decoder fragments are assembled
+  into complete words. The interactive profile uses 80 ms chunks and a separate
+  240 ms quiet-input rule to close an unfinished final word. Output has actual
+  observation times and input-prefix provenance, without fabricated confidence,
+  word alignment, semantic VAD or live flush. EOF-only padding is separately counted.
+- Extracted the shared bounded local-ASR queue/worker lifecycle to
+  `core/utils/asr_worker.py`; Whisper retains its phrase-buffered behavior.
+  Inference mode remains inside the producer thread. Teardown joins the worker
+  before dropping model references; capture stays active during playback.
+- Added explicit CPU/CUDA choices for Nemotron 0.6B and LFM3 1.7B in the existing
+  UI picker. Unsupported MLX combinations are disabled/rejected before download;
+  existing defaults and saved choices are preserved. HF snapshots are shared
+  between CPU/CUDA. Pinned revisions are Nemotron
+  `ebe59e5a817142986528bbbee5dba8db7b38ed50` and LFM3
+  `1da06bec6a819da10b54c67e5c90972b46d81871`. Include checkpoint Jinja templates
+  in the file cache. No weights or reports enter version control.
+- LFM3 uses **native Transformers**, its checkpoint chat template, thinking off,
+  greedy decoding and a 1.1 repetition penalty. The streamer also filters any
+  emitted reasoning spans at token boundaries. New requests keep fresh complete
+  hybrid-model caches. The UI does not execute the checkpoint's Python source.
+  Constrained Transformers to the verified **5.24.x** API range and updated
+  `uv.lock` together; the resolved package versions/count did not otherwise change.
+- The first full browser test exposed a streaming-specific commitment race:
+  acoustic silence could authorize an incomplete draft while ASR was behind.
+  Native ASR now publishes observed processing progress and unfinished-word state.
+  The rule controller waits for both to cover the utterance before commitment,
+  while retaining speculative thinking. Late punctuation attaches to the prior
+  user turn without incrementing its content revision or starting another answer.
+  Capture indices and processing progress are separate from wall-clock availability.
+- Updated README, UI setup/limitations and repository guidance. English-only
+  Nemotron profiles and unavailable semantic-VAD/device requests fail explicitly.
+  No later-stage training or learned policy was introduced.
+
+### Checks
+
+| Check | Result |
+|---|---|
+| Ruff lint / format | Passed; 81 Python files |
+| Offline lock consistency | Passed; 97 packages |
+| `uv run pytest` | 111 passed |
+| `uv run --extra ui pytest` | 111 passed |
+| Browser audio Node tests / app syntax | 9 passed / passed |
+| Mock inference | Passed; `runs/20261128-164649-6acfb427` |
+| Four Stage 1 mock scenarios | Passed; zero capture gaps, overloads or faults; ignored `runs/stage1-streaming-model-report.json` |
+| Frontend regressions | Streaming mel frames match whole-audio features for all four supported chunk contexts, including the 80 ms bootstrap boundary |
+| Controller/streamer regressions | Subword completion, bounded unfinished words, ASR progress/final-word gate, invalid/future progress rejection, late punctuation, native model revision/device selection, reasoning suppression including prefilled thinking, and fresh request state |
+
+Real checkpoint feasibility checks used generated public test speech and an
+RTX 4060 host, not a physical microphone. Standalone Nemotron recognized the
+question incrementally on CPU FP32 and CUDA BF16. The paced CPU run accumulated
+recognition lag; CPU real-time performance is not promised. Native LFM3 CUDA
+streamed `The capital of India is New Delhi.` and answered the corrected request
+with `London`. In this small standalone run, first visible text was about
+337 ms for the first request and 31 ms for the warm corrected request. These
+are individual samples, not percentile or general hardware acceptance results.
+
+The final headless Chromium test exercised **Nemotron CUDA → LFM3 CUDA → Pocket
+CPU** with generated question/correction input. It committed only `New Delhi.`
+and then `London`, with no incomplete-answer commitment, punctuation-triggered
+reply or spoken internal markers. The transcript preserved the question and
+correction. Capture continued for **88 packets during playback**, with zero
+capture gaps, overloads or runtime faults. Within-phrase browser-frame playback
+gaps had p50/p95 **0 ms**. First ASR text arrived about **755 ms** after the first
+accepted capture packet, including initial input silence and decoder startup;
+80 ms chunking is explicitly not an 80 ms word-latency claim.
+Trace: `runs/20261128-164539-0529d3c0`; ignored reports/screenshots are under
+`runs/streaming-model-debug/`. Stop ended all capture tracks and cleared the
+session, and the temporary port 8780 server was shut down.
+
+### Limitations and sources
+
+The CPU/CUDA options are implemented; no new native MLX Nemotron/LFM3 adapter
+is claimed. Physical microphone/speaker echo, subjective speech quality, long
+conversations and Mac hardware remain unvalidated for these additions. Native
+LFM3 reports reference convolution kernels and PyTorch reports an RNN weight
+compaction warning; the measured flow succeeds, but neither optimized kernels
+nor broad latency targets are claimed. An existing Starlette/httpx deprecation
+warning remains. Checkpoints, generated audio and run outputs stay ignored.
+
+References: [NVIDIA model card](https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b),
+[Liquid model card](https://huggingface.co/LiquidAI/LFM3-1.7B),
+[Kyutai model card](https://huggingface.co/kyutai/stt-1b-en_fr).

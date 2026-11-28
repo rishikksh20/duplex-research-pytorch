@@ -22,12 +22,22 @@ CATALOG = {
             "torch": "openai/whisper-tiny.en",
             "mlx": "mlx-community/whisper-tiny.en-mlx",
         },
+        "nemotron-0.6b": {
+            "label": "Nemotron · 0.6B English · streaming 80 ms",
+            "torch": "nvidia/nemotron-speech-streaming-en-0.6b",
+            "revision": "ebe59e5a817142986528bbbee5dba8db7b38ed50",
+        },
     },
     "llm": {
         "qwen-0.5b": {
             "label": "Qwen 2.5 · 0.5B Instruct",
             "torch": "Qwen/Qwen2.5-0.5B-Instruct",
             "mlx": "Qwen/Qwen2.5-0.5B-Instruct",
+        },
+        "lfm3-1.7b": {
+            "label": "Liquid LFM3 · 1.7B · streamed replies",
+            "torch": "LiquidAI/LFM3-1.7B",
+            "revision": "1da06bec6a819da10b54c67e5c90972b46d81871",
         },
     },
     "tts": {
@@ -74,7 +84,14 @@ def catalog():
     return {
         "devices": devices,
         "models": {
-            name: [{"id": key, "label": item["label"]} for key, item in values.items()]
+            name: [
+                {
+                    "id": key,
+                    "label": item["label"],
+                    "devices": ["cpu", "cuda", *(["mlx"] if "mlx" in item else [])],
+                }
+                for key, item in values.items()
+            ]
             for name, values in CATALOG.items()
         },
         "defaults": {
@@ -82,7 +99,9 @@ def catalog():
             for name, values in CATALOG.items()
         },
         "note": (
-            "Whisper is phrase buffered, without Kyutai semantic VAD or word alignment. "
+            "Nemotron streams 80 ms audio chunks; complete words arrive when decoded. "
+            "Whisper is phrase buffered. Neither exposes Kyutai semantic VAD here. "
+            "Nemotron and LFM3 currently support CPU/CUDA in this demo. "
             "CPU/CUDA share weights. MLX speech formats are cached separately. "
             "Pocket MLX/CUDA are experimental."
         ),
@@ -98,6 +117,8 @@ def validate_selection(selection: ModelSelection):
         if choice.model not in CATALOG[name]:
             raise ValueError(f"Unsupported {name} model: {choice.model}")
         if choice.device == "mlx":
+            if "mlx" not in CATALOG[name][choice.model]:
+                raise ValueError(f"{choice.model} has no verified MLX adapter; select CPU/CUDA")
             validate_mlx()
         else:
             validate_torch_device(torch, choice.device)
@@ -127,12 +148,15 @@ def prepare_selection(base: Config, selection: ModelSelection, progress) -> Conf
                 "voice": assets["voice"],
             }
             continue
-        record = snapshot(repo)
+        revision = item.get("revision")
+        record = snapshot(repo, revision=revision) if revision else snapshot(repo)
         provider = (
             {"asr": "mlx_whisper", "llm": "mlx", "tts": "pocket_mlx"}
             if is_mlx
             else {"asr": "whisper", "llm": "hf"}
         )[name]
+        if name == "asr" and choice.model == "nemotron-0.6b":
+            provider = "nemotron"
         models[name] = {
             "provider": provider,
             "id": repo,
@@ -142,6 +166,10 @@ def prepare_selection(base: Config, selection: ModelSelection, progress) -> Conf
         }
         if name == "asr":
             models[name].update(semantic_vad={"enabled": False}, silence_ms=640)
+            if provider == "nemotron":
+                # Close the final decoded word before the separate 640 ms floor
+                # rule can commit a draft made from an incomplete utterance.
+                models[name].update(streaming_chunk_ms=80, nominal_delay_ms=80, silence_ms=240)
         elif name == "llm":
             models[name].update(
                 dtype="auto",
@@ -153,6 +181,8 @@ def prepare_selection(base: Config, selection: ModelSelection, progress) -> Conf
                 attn_implementation=None if is_mlx else "sdpa",
                 system_prompt="You are a helpful voice assistant. Answer in one short sentence.",
             )
+            if choice.model == "lfm3-1.7b":
+                models[name].update(enable_thinking=False, repetition_penalty=1.1)
         elif name == "tts":
             from pathlib import Path
 
