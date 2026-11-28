@@ -18,6 +18,7 @@ class StartRequest(BaseModel):
     scenario: str = "basic"
     sample_rate: int = Field(default=24000, ge=8000, le=96000)
     silence_ms: int = Field(default=640, ge=160, le=2000)
+    prepared_id: str | None = Field(default=None, max_length=64)
 
 
 def encode_pcm(pcm: np.ndarray) -> str:

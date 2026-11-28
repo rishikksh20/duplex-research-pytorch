@@ -1,15 +1,31 @@
 import asyncio
 import copy
+import inspect
 
 from core.config import TTSConfig
 from core.interfaces import Capabilities
+from core.utils.platforms import validate_torch_device
+from core.utils.tensors import move_tensors
 from core.utils.workers import StreamWorker
+
+
+def validate_pocket_device(torch, device: str):
+    validate_torch_device(torch, device)
+    if device.startswith("cuda"):
+        index = int(device.split(":", 1)[1]) if ":" in device else torch.cuda.current_device()
+        # The pinned Pocket backend drops CUDA indices in its device properties.
+        # Its internal threads then allocate scratch tensors on logical GPU 0.
+        if index != 0 or torch.cuda.current_device() != 0:
+            raise RuntimeError(
+                "Pinned Pocket supports logical cuda:0 only. Set CUDA_VISIBLE_DEVICES "
+                "before starting Python to choose its physical GPU, then use cuda:0."
+            )
 
 
 class PocketTTS:
     def __init__(self, config: TTSConfig, capacity: int = 4, timeout_s: float = 5):
         self.config = config
-        self.capabilities = Capabilities(cancel=True)
+        self.capabilities = Capabilities(cancel=True, device=config.device)
         self.worker = StreamWorker(capacity, timeout_s)
         self.sample_rate = 24000
 
@@ -17,6 +33,10 @@ class PocketTTS:
         await asyncio.to_thread(self._load)
 
     def _load(self):
+        if self.config.device != "cpu":
+            import torch
+
+            validate_pocket_device(torch, self.config.device)
         from pocket_tts import TTSModel
 
         kwargs = {"config": self.config.config_path} if self.config.config_path else {}
@@ -26,8 +46,25 @@ class PocketTTS:
                 "Pocket substituted another checkpoint after a load failure. "
                 "Prepare an explicit local checkpoint config; automatic fallback is unsupported."
             )
+        # Move weights before importing the voice cache: Pocket restores cache tensors
+        # onto model.device. Moving only weights after voice loading mixes devices.
+        if self.config.device != "cpu":
+            self.model.to(self.config.device)
         self.voice = self.model.get_state_for_audio_prompt(self.config.voice)
+        if self.config.device != "cpu":
+            # Pocket 1.1.1 restores exported voice tensors on CPU even for a CUDA
+            # model. Newer releases map them already; normalize both paths here.
+            self.voice = move_tensors(self.voice, self.config.device)
         self.sample_rate = self.model.sample_rate
+        self.stream_parameters = inspect.signature(self.model.generate_audio_stream).parameters
+        actual_device = str(next(self.model.parameters()).device)
+        self.capabilities = Capabilities(cancel=True, device=actual_device)
+        self.runtime_details = {
+            "requested_device": self.config.device,
+            "device": actual_device,
+            "producer_cancellation": "stop" in self.stream_parameters,
+            "cuda_experimental": self.config.device.startswith("cuda"),
+        }
 
     async def stream(self, phrase, gen_id):
         def produce(publish, stop):
@@ -38,7 +75,15 @@ class PocketTTS:
             # ordinary tensors: inference_mode is thread-local and does not reach
             # that thread. Frozen weights + no_grad preserve inference semantics.
             with torch.no_grad():
-                chunks = self.model.generate_audio_stream(copy.deepcopy(self.voice), phrase)
+                parameters = getattr(self, "stream_parameters", {})
+                kwargs = {}
+                if "stop" in parameters:
+                    kwargs["stop"] = stop
+                if "copy_state" in parameters:
+                    kwargs["copy_state"] = False  # One isolated copy, not two GPU cache copies.
+                chunks = self.model.generate_audio_stream(
+                    copy.deepcopy(self.voice), phrase, **kwargs
+                )
                 try:
                     for chunk in chunks:
                         if stop.is_set():
@@ -55,3 +100,4 @@ class PocketTTS:
 
     async def close(self):
         await self.worker.close()
+        self.model = self.voice = None

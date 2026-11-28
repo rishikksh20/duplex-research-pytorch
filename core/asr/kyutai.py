@@ -32,6 +32,11 @@ class KyutaiASR:
         self.process = None
         self.markers: dict[int, asyncio.Future] = {}
         self.finished = False
+        self.runtime_details = {
+            "requested_device": config.device,
+            "device_source": "external_worker_configuration",
+            "device_verified": False,
+        }
 
     async def start(self):
         token = os.environ.get(self.config.api_key_env)

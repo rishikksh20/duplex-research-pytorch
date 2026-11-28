@@ -1,0 +1,12 @@
+# Same small Qwen model as the working Mac demo, explicitly named for Linux CUDA.
+# Apply after local.yaml and linux-cuda.yaml; regenerate matching asset manifests.
+models:
+  llm:
+    id: Qwen/Qwen2.5-0.5B-Instruct
+    revision: null
+    trust_remote_code: false
+    enable_thinking: false
+    attn_implementation: sdpa
+    max_new_tokens: 64
+    temperature: 0
+    system_prompt: You are a helpful voice assistant. Answer in one short spoken sentence.

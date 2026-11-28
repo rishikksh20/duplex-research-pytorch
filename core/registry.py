@@ -5,10 +5,13 @@ from dataclasses import dataclass
 from core.acoustic import AcousticEncoder
 from core.asr.kyutai import KyutaiASR
 from core.asr.mock import MockASR
+from core.asr.whisper import WhisperASR
 from core.config import Config
 from core.interfaces import ASR, LLM, TTS
 from core.llm.huggingface import HuggingFaceLLM
+from core.llm.mlx import MLXLLM
 from core.llm.mock import MockLLM
+from core.tts.mlx import MLXPocketTTS
 from core.tts.mock import MockTTS
 from core.tts.pocket import PocketTTS
 
@@ -28,16 +31,28 @@ def build_specialists(
     asr_factories = {
         "mock": lambda: MockASR(mock_events, runtime.queue_size),
         "kyutai_rust": lambda: KyutaiASR(config.models.asr, runtime.queue_size),
+        "whisper": lambda: WhisperASR(
+            config.models.asr, runtime.queue_size, runtime.cancel_timeout_s
+        ),
+        "mlx_whisper": lambda: WhisperASR(
+            config.models.asr, runtime.queue_size, runtime.cancel_timeout_s
+        ),
     }
     llm_factories = {
         "mock": lambda: MockLLM(**({"response": mock_response} if mock_response else {})),
         "hf": lambda: HuggingFaceLLM(
             config.models.llm, runtime.worker_queue_size, runtime.cancel_timeout_s
         ),
+        "mlx": lambda: MLXLLM(
+            config.models.llm, runtime.worker_queue_size, runtime.cancel_timeout_s
+        ),
     }
     tts_factories = {
         "mock": MockTTS,
         "pocket": lambda: PocketTTS(
+            config.models.tts, runtime.worker_queue_size, runtime.cancel_timeout_s
+        ),
+        "pocket_mlx": lambda: MLXPocketTTS(
             config.models.tts, runtime.worker_queue_size, runtime.cancel_timeout_s
         ),
     }

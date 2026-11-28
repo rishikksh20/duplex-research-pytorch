@@ -2,7 +2,7 @@ import asyncio
 
 from core.config import LLMConfig
 from core.interfaces import Capabilities
-from core.utils.platforms import validate_torch_device
+from core.utils.platforms import resolve_torch_dtype
 from core.utils.workers import StreamWorker
 
 
@@ -19,22 +19,38 @@ class HuggingFaceLLM:
         import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer
 
-        validate_torch_device(torch, self.config.device)
+        self.resolved_dtype = resolve_torch_dtype(torch, self.config.dtype, self.config.device)
         kwargs = dict(
             revision=self.config.revision,
             code_revision=self.config.revision,
             trust_remote_code=self.config.trust_remote_code,
             local_files_only=self.config.local_files_only,
         )
-        self.tokenizer = AutoTokenizer.from_pretrained(self.config.id, **kwargs)
+        checkpoint = self.config.checkpoint_path or self.config.id
+        self.tokenizer = AutoTokenizer.from_pretrained(checkpoint, **kwargs)
+        model_kwargs = {"attn_implementation": self.config.attn_implementation}
+        if self.config.attn_implementation is None:
+            model_kwargs = {}
         self.model = (
             AutoModelForCausalLM.from_pretrained(
-                self.config.id, torch_dtype=getattr(torch, self.config.dtype), **kwargs
+                checkpoint,
+                torch_dtype=getattr(torch, self.resolved_dtype),
+                **kwargs,
+                **model_kwargs,
             )
             .to(self.config.device)
             .eval()
             .requires_grad_(False)
         )
+        self.capabilities = Capabilities(
+            incremental_text=True, cancel=True, device=str(self.model.device)
+        )
+        self.runtime_details = {
+            "requested_device": self.config.device,
+            "device": str(self.model.device),
+            "dtype": self.resolved_dtype,
+            "attention": self.config.attn_implementation,
+        }
 
     async def stream(self, messages, gen_id, max_tokens):
         def produce(publish, stop):
@@ -81,3 +97,4 @@ class HuggingFaceLLM:
 
     async def close(self):
         await self.worker.close()
+        self.model = self.tokenizer = None

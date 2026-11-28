@@ -20,6 +20,7 @@ from core.policy.rules import RuleBasedOrchestrator, is_acknowledgement
 from core.registry import Specialists, build_specialists
 from core.state import Segment, State
 from core.utils.audio import Framer, Resampler, mono_float
+from core.utils.platforms import cuda_memory_stats
 from core.utils.trace import Trace
 
 
@@ -103,6 +104,7 @@ class DuplexEngine:
                     provider=name,
                     load_ms=(time.monotonic_ns() - start) / 1e6,
                     capabilities=asdict(model.capabilities),
+                    runtime_details=getattr(model, "runtime_details", {}),
                 )
             await asyncio.to_thread(self.models.acoustic.load)
             if (
@@ -129,6 +131,7 @@ class DuplexEngine:
         np.random.seed(self.config.seed)
         if (
             self.config.models.llm.provider == "hf"
+            or self.config.models.asr.provider == "whisper"
             or self.config.models.tts.provider == "pocket"
             or self.config.models.acoustic.provider == "vap"
         ):
@@ -138,6 +141,13 @@ class DuplexEngine:
             torch.set_num_threads(self.config.runtime.cpu_threads)
             if torch.cuda.is_available():
                 torch.cuda.manual_seed_all(self.config.seed)
+        if any(
+            model.provider in {"mlx_whisper", "mlx", "pocket_mlx"}
+            for model in (self.config.models.asr, self.config.models.llm, self.config.models.tts)
+        ):
+            import mlx.core as mx
+
+            mx.random.seed(self.config.seed)
 
     async def push_audio(self, pcm: np.ndarray, capture_sample: int):
         pcm = mono_float(pcm).copy()
@@ -285,6 +295,26 @@ class DuplexEngine:
                     receipt.set_result(True)
                 if state.queued_samples >= self._audio_limit:
                     self.audio_space.clear()
+        elif kind == "consumed":
+            packet = payload
+            if packet.gen_id == state.gen_id:
+                state.queued_samples = max(0, state.queued_samples - len(packet.pcm))
+                state.render_pending_samples += len(packet.pcm)
+                if (
+                    not state.paused
+                    and state.queued_samples
+                    <= self.config.buffers.audio_target_ms * self.config.audio.wire_hz // 1000
+                ):
+                    self.audio_space.set()
+            self.trace.write(
+                "consumed",
+                generation_id=packet.gen_id,
+                sequence=packet.sequence,
+                segment_id=packet.segment_id,
+                samples=len(packet.pcm),
+            )
+        elif kind == "playback_timing":
+            self.trace.write("playback_timing", **payload)
         elif kind == "played":
             packet = payload
             # In-flight rendered samples can ACK after cancellation; preserve what was heard.
@@ -303,7 +333,12 @@ class DuplexEngine:
                         state.history.append({"role": "assistant", "content": "[interrupted]"})
                     state.segments.pop((packet.gen_id, packet.segment_id), None)
             if packet.gen_id == state.gen_id:
-                state.queued_samples = max(0, state.queued_samples - len(packet.pcm))
+                if getattr(self.playback, "acknowledges_consumption", False):
+                    state.render_pending_samples = max(
+                        0, state.render_pending_samples - len(packet.pcm)
+                    )
+                else:
+                    state.queued_samples = max(0, state.queued_samples - len(packet.pcm))
             self.last_played_pcm = np.concatenate((self.last_played_pcm, packet.pcm))[-24000:]
             self.trace.write(
                 "played",
@@ -319,7 +354,12 @@ class DuplexEngine:
                 <= self.config.buffers.audio_target_ms * self.config.audio.wire_hz // 1000
             ):
                 self.audio_space.set()
-            if not state.queued_samples and state.synthesizing and not packet.last:
+            if (
+                not getattr(self.playback, "acknowledges_consumption", False)
+                and not state.queued_samples
+                and state.synthesizing
+                and not packet.last
+            ):
                 self.trace.write("audio_starvation", generation_id=packet.gen_id)
             self._maybe_complete()
         elif kind == "tts_done":
@@ -419,6 +459,7 @@ class DuplexEngine:
         if (
             decision.acknowledgement == "ACK"
             and not state.queued_samples
+            and not state.render_pending_samples
             and not state.synthesizing
         ):
             state.last_ack_ns = now
@@ -454,6 +495,7 @@ class DuplexEngine:
                 if key not in in_flight:
                     self.state.segments.pop(key)
         self.state.queued_samples = 0
+        self.state.render_pending_samples = 0
         self.state.draft = ""
         self.state.generating = False
         self.state.generation_done = False
@@ -560,6 +602,7 @@ class DuplexEngine:
             and not state.synthesizing
             and not state.draft.strip()
             and not state.queued_samples
+            and not state.render_pending_samples
         ):
             state.answered_revision = state.draft_revision
             state.generation_done = False
@@ -589,6 +632,7 @@ class DuplexEngine:
                 self.state.generating
                 or self.state.synthesizing
                 or self.state.queued_samples
+                or self.state.render_pending_samples
                 or self.state.draft.strip()
                 or self.state.transcript_revision > self.state.answered_revision
             )
@@ -633,15 +677,23 @@ class DuplexEngine:
         for model in (self.models.asr, self.models.llm, self.models.tts):
             await model.close()
         if self.trace:
-            if self.config.models.llm.provider == "hf" and "torch" in sys.modules:
+            if "torch" in sys.modules:
                 import torch
 
-                if torch.cuda.is_available():
-                    self.trace.write(
-                        "gpu_resources",
-                        allocated_bytes=torch.cuda.memory_allocated(),
-                        peak_allocated_bytes=torch.cuda.max_memory_allocated(),
-                        device=torch.cuda.get_device_name(),
-                        cuda_build=torch.version.cuda,
+                devices = [
+                    model.device
+                    for model in (
+                        self.config.models.llm,
+                        self.config.models.tts,
+                        self.config.models.acoustic,
                     )
+                    if model.provider not in {"mock", "energy"}
+                ]
+                if self.config.models.asr.provider == "whisper":
+                    devices.append(self.config.models.asr.device)
+                try:
+                    for resource in cuda_memory_stats(torch, devices):
+                        self.trace.write("gpu_resources", **resource)
+                except Exception as exc:
+                    self.trace.write("gpu_resource_error", error=str(exc))
             self.trace.close()

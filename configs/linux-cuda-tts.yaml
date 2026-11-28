@@ -1,0 +1,4 @@
+# Optional experimental Pocket CUDA path; apply after linux-cuda.yaml.
+# Compare against CPU TTS on the same scenarios; shared-GPU contention may increase latency.
+models:
+  tts: {device: "cuda:0"}

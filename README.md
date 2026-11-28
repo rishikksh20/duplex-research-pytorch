@@ -25,28 +25,34 @@ uv run ruff format --check .
 For the local browser demo:
 
 ```bash
-uv sync --locked --extra ui
-uv run --extra ui python inference.py --ui
+uv run --extra ui --extra models --extra mlx python inference.py --ui
 ```
 
-Open **http://127.0.0.1:8765**. Start a scripted scenario to hear tone output and
-watch partial ASR text, LLM drafts, committed/played phrases, rule decisions,
-waveforms, queue depth, and measured latency. See [the UI guide](ui/README.md) for
-real-microphone setup, timing definitions, and protocol details.
+Open **http://127.0.0.1:8765**. Choose **CPU**, **CUDA** or **MLX** separately for
+ASR, LLM and TTS, then click **Start session**. No API key, external ASR worker,
+asset-preparation command or generated YAML is needed for this local demo.
+The default models are **Whisper tiny.en**, **Qwen2.5-0.5B-Instruct** and public
+**Pocket/Alba**. Downloads happen only after **Start** or **Download / prepare**;
+progress and errors appear on the page. Unavailable devices are disabled.
 
-To check a real input device immediately, click **Check microphone** and watch
-the input level, then **Stop**. This works in mock mode without uploading or
-transcribing audio. **Live microphone** transcription needs the real specialists
-and running Kyutai worker. The UI now displays the detected server/browser OS and
-explains this setup instead of leaving the microphone option unavailable.
-For **Apple Silicon MacBooks**, follow the [macOS setup](ui/README.md#macos--macbook-apple-silicon)
-and apply `configs/macos.yaml` after the real-model overlays. The macOS baseline
-uses CPU explicitly; the default real-model profile assumes CUDA.
-For an explicitly selected smaller real LLM with Metal/MPS on a 16 GB Mac, see
-[the compact real-demo profile](ui/README.md#smaller-real-demo-on-a-16-gb-mac).
-Select **30-second test** in the UI for automatic session shutdown.
+CPU and CUDA reuse the same pinned HF checkpoints. MLX runs on Apple Silicon
+with native MLX adapters; its converted speech checkpoints are cached separately,
+while Qwen reuses the same HF snapshot. The platform-marked `mlx` extra is a no-op
+on Linux. Preferences stay in the browser; model files use the HF cache and
+ignored `assets/runtime/` receipts. Cached models work without another download.
 
-The default profile downloads **no model weights**. Its ASR emits explicitly
+Whisper recognizes bounded phrases after a pause, rather than emitting Kyutai's
+live word stream or semantic VAD. The UI labels that distinction, which matters
+for latency comparisons. The original Rust/Candle ASR setup remains available
+through explicit advanced YAML profiles below; existing macOS profiles are kept.
+MLX adapters require physical Mac validation; Pocket CUDA/MLX are experimental.
+
+**Check microphone** tests local levels without uploading audio. Select
+**30-second test** for automatic session shutdown. **Scripted mock scenario**
+still tests streaming/cancellation with clearly labelled tones and no downloads.
+See [the UI guide](ui/README.md) for cache behavior and advanced profiles.
+
+The default **CLI** profile downloads **no model weights**. Its ASR emits explicitly
 scripted fixture events, its LLM emits fixture text, and its TTS produces tones.
 File/scenario inference uses a real-time playback simulator. It writes traces
 but does not send audio to your speakers. These runs test orchestration, not
@@ -56,9 +62,9 @@ recognition accuracy, speech quality, or real-model latency.
 
 ```text
 core/
-  asr/                 Kyutai Rust/Candle protocol and scripted mock ASR
-  llm/                 frozen Hugging Face/PyTorch streaming LLM and mock
-  tts/                 frozen Pocket/PyTorch phrase streaming and mock
+  asr/                 local Whisper Torch/MLX, Kyutai Rust/Candle, mock ASR
+  llm/                 frozen Hugging Face/PyTorch and MLX streaming LLMs, mock
+  tts/                 frozen Pocket Torch/MLX streaming and mock
   policy/
     actions.py         deterministic orchestration decisions
     rules.py           rule-based floor, generation, and emission orchestration
@@ -114,7 +120,11 @@ profile. No model provider is silently substituted. The energy acoustic profile
 is explicit; add `configs/vap.yaml` only
 after preparing the VAP checkpoint.
 
-## Real specialist setup
+## Advanced real specialist setup: Kyutai Rust/Candle
+
+The one-command UI above prepares its own local models. The following explicit
+profiles are for research runs using the original Kyutai semantic-VAD worker;
+they are not prerequisites for the local UI model picker.
 
 Install the optional Hugging Face, PyTorch, Pocket, and PortAudio bindings:
 
@@ -139,6 +149,26 @@ model lock targets Apple Silicon on macOS 14+; Intel macOS real-model installs
 need a separately resolved compatible environment. The mock/browser demo has no
 PyTorch dependency. MPS availability is checked if explicitly requested, and
 unsupported kernels still fail; availability alone does not validate a model.
+
+For Linux NVIDIA GPUs, use the [Linux CUDA setup](ui/README.md#linux--nvidia-cuda).
+`configs/linux-cuda.yaml` selects CUDA ASR/LLM with automatic native BF16-or-FP16
+LLM precision and CPU TTS/acoustics to reduce GPU contention. Append
+`configs/linux-cuda-tts.yaml` to try experimental CUDA Pocket TTS too. The existing
+macOS profiles and model defaults are unchanged; the separate
+`configs/demo-linux-cuda.yaml` explicitly selects the same small Qwen model as the
+working Mac demo, with SDPA attention for that model.
+
+Check the installed runtime and selected devices before downloading/loading weights:
+
+```bash
+uv run --extra models python -m script.check_hardware \
+  --config configs/local.yaml --config configs/linux-cuda.yaml \
+  --require-cuda --probe-tensors
+```
+
+The check reports visible GPUs, precision support and optional real CUDA tensor
+operations. It never treats local PyTorch CUDA availability as proof that the
+external ASR worker uses CUDA. An unavailable requested device fails explicitly.
 
 ### 1. Prepare Pocket and immutable model assets
 

@@ -5,6 +5,58 @@ specialist adapters as CLI inference**. `core/policy/rules.py` makes determinist
 decisions; no trained conversational controller, SFT, RL or policy checkpoint is
 loaded. The UI has no Node build or external asset dependencies.
 
+## Start the local model picker
+
+From the repository root, on Linux or Apple Silicon:
+
+```bash
+uv run --extra ui --extra models --extra mlx python inference.py --ui
+```
+
+Open **http://127.0.0.1:8765**. Choose each model's device on the page and click
+**Start session**, or **Download / prepare models** to cache files before using
+the microphone. No `resolved-*.yaml`, API key or separate ASR server is required.
+Unavailable devices are disabled; a saved device that becomes unavailable must
+be changed explicitly. Device choices are remembered by this browser.
+
+| Component | CPU / NVIDIA CUDA | MLX on Apple Silicon |
+|---|---|---|
+| ASR | `openai/whisper-tiny.en` | `mlx-community/whisper-tiny.en-mlx` |
+| LLM | `Qwen/Qwen2.5-0.5B-Instruct` | Same HF snapshot through MLX-LM |
+| TTS | Public Pocket preset, Alba | `mlx-community/pocket-tts`, bundled Alba sidecar |
+
+This local Whisper path is **phrase buffered**: it emits text after a pause or
+at most every six seconds of continuous input, while capture continues through
+playback. It has neither Kyutai semantic VAD nor verified word alignment. Quiet
+windows are explicitly accounted for without inventing recognized words. Use
+the original Kyutai worker profiles below when testing that specialist's true
+streaming/semantic-VAD behavior. No model is silently substituted in those profiles.
+
+The server checks devices before downloading. CPU/CUDA share checkpoint files,
+not separate per-device copies. MLX speech models use converted formats; those
+are separate downloads once per format, then reused. The HF cache honors
+`HF_HOME` / `HF_HUB_CACHE`, reuses the earlier `assets/hf-cache/hub` if present,
+and otherwise uses the standard HF cache. Automatically pinned revision receipts
+and prepared Pocket voice assets live under ignored `assets/runtime/`.
+Successful preparations are reused offline; deleting a required file invalidates
+that cache receipt and triggers repair on the next preparation. Model versions
+stay pinned by those receipts until deliberately refreshed. Downloads resume via
+HF caching after a failed request. No raw microphone recordings are saved.
+
+The page shows setup progress and errors before requesting microphone access.
+Opening the page does not download weights. Stop during preparation cancels the
+page's wait; any download already running finishes into the server cache. Models
+load fresh for each session, and shared caches contain files rather than live
+conversation state. Only one session/preparation runs at a time. Prepared IDs
+from an older selection are rejected, so a stale tab cannot load changed devices.
+
+CUDA selects native BF16 when supported, otherwise FP16 for Torch ASR/LLM;
+CPU uses FP32. Pocket retains its trained precision. Default TTS is CPU to limit
+GPU contention; its CUDA and native MLX paths are experimental. MLX is not MPS:
+these adapters use MLX-LM, MLX-Whisper and MLX-Audio, with dependencies restricted
+to Apple Silicon by uv markers. Linux cannot validate their physical behavior;
+the existing explicit MPS/Metal setup is still available below.
+
 ## Run with mock specialists
 
 From the repository root:
@@ -32,7 +84,7 @@ a session. This local check does not open a model session, upload audio, transcr
 or save a recording.
 
 Selecting **Live microphone** with mock ASR displays the reason Start is disabled
-and opens real-model setup guidance. The default `--ui` command runs scripted
+and opens real-model setup guidance. The explicit mock-profile command runs scripted
 fixtures; granting microphone permission alone cannot turn those into recognition.
 
 The page detects and displays **server OS/version/architecture** and **browser OS**
@@ -68,6 +120,139 @@ Select **Session limit → 30-second test** for a bounded live check. The timer
 starts on the server's ready message, after model loading, and automatically
 stops the session and releases browser audio. Ask a short question, then pause
 to leave time for the reply. Until Stop remains available for longer sessions.
+
+### Linux / NVIDIA CUDA
+
+The macOS setup below remains unchanged. Linux uses explicit additional overlays:
+
+| Profile | ASR worker | LLM | Pocket TTS | Acoustic features |
+|---|---|---|---|---|
+| `linux-cuda.yaml` | CUDA | CUDA, native BF16 when supported, otherwise FP16 | CPU | CPU |
+| Above + `linux-cuda-tts.yaml` | CUDA | CUDA | CUDA, original model precision | CPU |
+| `cpu.yaml` | CPU (start worker with `--cpu`) | CPU/FP32 | CPU | CPU |
+
+The first profile is a starting configuration for shared-GPU latency experiments,
+not a measured optimum. It caps LLM context at 2,048 tokens. The optional TTS
+profile moves Pocket weights to CUDA **before** importing its voice cache, leaves
+the model's trained precision intact, and copies generated PCM back to CPU for
+transport. Frozen/eval weights, mutable per-request caches and no-grad generation
+are preserved. The adapter forwards a producer stop event when the installed
+Pocket API supports it. Locked Pocket 1.1.1 lacks that API: cancelled PCM is
+rejected by the runtime, but backend synthesis may finish the current phrase.
+
+Pocket's upstream GPU path is experimental. It can help on some CPU-limited
+machines, but competing with ASR/LLM on a single GPU may worsen end-to-end latency.
+Compare CPU and CUDA TTS on your host before selecting the final profile. See the
+[Pocket GPU guidance](https://github.com/kyutai-labs/pocket-tts#running-on-gpu).
+
+1. Verify the NVIDIA driver with `nvidia-smi`, then install the locked model/UI
+   extras using `uv sync --locked --extra ui --extra models`. The locked Linux
+   torch wheel includes CUDA runtime dependencies; its driver must support that
+   build. `nvidia-smi` alone does not prove that PyTorch can run CUDA. If a different
+   Torch/CUDA build is needed for your driver, resolve it deliberately in the uv
+   project and update the lock, preserving platform markers for macOS. See the
+   [uv PyTorch installation guide](https://docs.astral.sh/uv/guides/integration/pytorch/).
+
+2. Run the hardware preflight, optionally with the TTS CUDA overlay:
+
+   ```bash
+   uv run --extra models python -m script.check_hardware \
+     --config configs/local.yaml --config configs/linux-cuda.yaml \
+     --config configs/linux-cuda-tts.yaml --require-cuda --probe-tensors
+   ```
+
+   This downloads no model weights. It reports GPU names/memory, requested devices,
+   native precision support, and a small synchronized CUDA matrix operation per
+   selected local backend. It exits with status 2 on an unavailable device or
+   failed kernel. Explicit BF16 requests fail if native support is absent; only
+   `dtype: auto` chooses FP16 on an older GPU. A preflight pass is not model-level
+   accuracy, latency or ASR-worker validation.
+
+3. Prepare local assets on the Linux machine. For the same compact Qwen model as
+   the working Mac demo, use this separate model selection:
+
+   ```bash
+   export HF_HOME="$PWD/assets/hf-cache"
+   uv run --extra models python -m script.prepare_pocket --preset-only
+   uv run python -m script.prepare_assets --config configs/local.yaml \
+     --config configs/linux-cuda.yaml --config configs/demo-linux-cuda.yaml \
+     --config configs/resolved-pocket.yaml --download --local assets/pocket \
+     --output assets/linux-demo-manifest.json \
+     --overlay configs/resolved-linux-demo-assets.yaml
+   ```
+
+   `demo-linux-cuda.yaml` explicitly selects `Qwen/Qwen2.5-0.5B-Instruct`, greedy
+   decoding, a 64-token cap and PyTorch SDPA attention. It does not silently replace
+   the LFM3 profile. Omit that overlay when intentionally testing the original
+   LFM3 model; its previously observed quality issues remain unresolved. Rebuild
+   manifests when copying assets between hosts; exported absolute Mac paths are
+   not portable to Linux.
+
+4. Build a reviewed pinned Moshi worker with CUDA support. The local CUDA toolkit
+   must include the tools required to compile Candle's CUDA kernels:
+
+   ```bash
+   cargo install --git https://github.com/kyutai-labs/moshi \
+     --rev e6a55d2722a65870ef52a6c9f6ecfc0e90f38362 \
+     --locked --features cuda moshi-server
+   moshi-server worker --addr 127.0.0.1 \
+     --config /absolute/path/to/reviewed-worker.toml
+   ```
+
+   Use the matching pinned Candle model/tokenizer/Mimi files. In the reviewed
+   `[modules.asr]` TOML set `batch_size = 1` and `dtype_override = "f16"` as an
+   initial low-memory profile. Do **not** pass `--cpu` for CUDA. Changing
+   `models.asr.device` in the app does not move an already running worker.
+   Upstream can choose CPU when built without an accelerator; build flags and
+   a successful WebSocket connection alone must not be treated as proof of GPU
+   execution. Verify the worker's GPU process/memory with `nvidia-smi` while
+   processing audio. The app marks ASR device placement as externally configured
+   and unverified. Owned commands containing `--cpu` with an accelerator setting
+   fail configuration validation.
+
+   This is the source revision used for the earlier Mac trial; its
+   [Cargo feature definition](https://github.com/kyutai-labs/moshi/blob/e6a55d2722a65870ef52a6c9f6ecfc0e90f38362/rust/moshi-server/Cargo.toml)
+   declares the CUDA backend. The Linux CUDA worker build itself remains untested.
+
+   To choose a physical GPU, set `CUDA_VISIBLE_DEVICES` in the relevant process's
+   environment before starting it. `cuda:0` is the first **visible** GPU in the
+   Python process. The external worker has its own environment and GPU numbering;
+   PyTorch cannot move or verify it. Separate ASR and Python GPUs/hosts if shared
+   GPU contention or memory pressure is excessive.
+
+5. Set the matching worker credential and start the browser demo:
+
+   ```bash
+   export KYUTAI_API_KEY=your-local-worker-token
+   uv run --extra ui --extra models python inference.py --ui \
+     --config configs/local.yaml --config configs/linux-cuda.yaml \
+     --config configs/demo-linux-cuda.yaml --config configs/resolved-pocket.yaml \
+     --config configs/resolved-linux-demo-assets.yaml --config configs/browser.yaml
+   ```
+
+   Append `--config configs/linux-cuda-tts.yaml` to run Pocket on CUDA as well.
+   The LLM accepts explicit indices such as `--set models.llm.device=cuda:1`.
+   Pinned Pocket 1.1.1 loses device indices in some internal allocations: it
+   supports logical `cuda:0` only and rejects other indices. Use
+   `CUDA_VISIBLE_DEVICES` to select its physical GPU before starting Python. The server
+   detects CUDA availability and recommends an overlay, but does not silently
+   switch devices or download different models. Loaded LLM/TTS device and resolved
+   LLM precision appear in the page and `model_ready` trace events. ASR retains a
+   worker-setting label. Trace memory counters cover each selected Python CUDA
+   device, including TTS-only placement; they exclude the external worker.
+
+Run `script.smoke asr --file ...`, `script.smoke llm` and `script.smoke tts` with
+the **same overlays** as inference before reporting real-model acceptance. TTS
+smoke output includes audio duration and real-time factor (generation time divided
+by output duration; below 1 is faster than real time). Compare CPU/CUDA with the
+same text, voice, seed, concurrent workload and several warm runs; also compare
+the browser's end-to-end p95, not just isolated TTS throughput. Run the 30-second
+live test, speak during playback, interrupt, and inspect capture gaps, stale audio,
+runtime faults and each process's VRAM. No fixed VRAM footprint or speedup is
+promised. Qwen and Pocket CUDA streaming were exercised on an RTX 4060; the
+[implementation log](../docs/implementation-log.md) records the limited CPU/CUDA
+comparison. Real ASR GPU execution and a physical Linux microphone conversation
+remain unverified.
 
 ### macOS / MacBook (Apple Silicon)
 
@@ -198,6 +383,7 @@ After changing `uv.lock`, regenerate existing asset manifests before real runs.
 | TTS first PCM | Phrase commitment to first decoded PCM chunk; queue/network playback wait is excluded |
 | Response playback ACK | Last active acoustic capture-frame end to first received browser render acknowledgement for that generation |
 | Rule compute | Server rule-tick computation; displayed with session p50/p95 |
+| Within-phrase playback gap | Gap between consecutive packets' browser render frames in the same phrase; intentional pauses and phrase boundaries are excluded |
 
 Top cards show the latest sample; the distribution table shows p50/p95 of up to
 256 samples per measurement. Server intervals use a monotonic clock. The browser
@@ -217,13 +403,29 @@ resamples continuously to 24 kHz and checks capture continuity.
 
 Audio output includes `gen_id`, segment/sequence identifiers and source sample
 count. A bounded AudioWorklet queue renders packets and reports each completed
-packet. The Python playback adapter releases audio credits and updates history
-only after validating an ordered, transmitted-packet ACK. It rejects fabricated,
-duplicate or out-of-order ACKs. Priority pause/resume/flush controls preserve
+packet. With the negotiated consumption-receipt extension, worklet consumption
+returns buffer credit immediately; a separate ordered output-timestamp ACK
+confirms played history later. Audio waiting for that confirmation remains tracked
+and prevents early response completion. Device output latency therefore does not
+stall the bounded worklet queue. Legacy clients can combine the two receipts.
+The adapter rejects fabricated, duplicate or out-of-order receipts and bounds
+both unconsumed PCM and packets awaiting confirmation. Priority pause/resume/flush controls preserve
 capture; stale PCM is rejected on both server and browser sides. On flush, the
 browser first completes pending render ACKs and then confirms the generation
 boundary. Discarded audio never becomes conversation history. Device-rendered
 samples cannot be recalled.
+
+The interactive demo commits bounded natural phrases of up to approximately
+12 words, preferring punctuation. Restarting Pocket synthesis every two words
+adds repeated phrase-final pauses even when the CPU generates faster than real
+time. The draft window targets 12 complete words, with room for an unfinished
+word and a 256-byte backpressure threshold; the audio queue
+remains capped at 240 ms and speculative TTS stays disabled. Explicit research
+profiles keep their configured text-lead limits. After updating the runtime,
+restart the Python server and reload the browser to use the new receipt protocol.
+On Stop, adapter workers are joined before session model/voice references are
+released. The server then collects finished-session objects and returns unused
+CUDA/MLX allocator blocks; driver/context memory may remain in the process.
 
 Malformed frames, capture gaps, queue overload, absent playback acknowledgements,
 model failures and cross-origin browser WebSocket requests fail explicitly.

@@ -47,15 +47,29 @@
         <div><strong id="server-os">Detecting server OS…</strong><span id="browser-os"></span></div>
         <p id="platform-note" class="hint"></p>
         <details id="setup-guide"><summary>Real microphone setup and launch command</summary>
-          <p class="hint">Prepare model assets and start the Kyutai worker first. <a href="/setup" target="_blank" rel="noopener">Open setup guide</a></p>
+          <p class="hint">Choose devices on the page, then Start. Missing models download automatically. <a href="/setup" target="_blank" rel="noopener">Open setup guide</a></p>
           <pre id="launch-command"></pre>
         </details>
       </section>
+      <fieldset id="model-picker" hidden>
+        <legend>Choose models and devices</legend>
+        <div class="selector-grid">
+          <div><label for="asr-choice">Speech recognition</label><select id="asr-choice"></select>
+            <label class="device-label" for="asr-device">ASR device</label><select id="asr-device"></select></div>
+          <div><label for="llm-choice">Language model</label><select id="llm-choice"></select>
+            <label class="device-label" for="llm-device">LLM device</label><select id="llm-device"></select></div>
+          <div><label for="tts-choice">Speech output</label><select id="tts-choice"></select>
+            <label class="device-label" for="tts-device">TTS device</label><select id="tts-device"></select></div>
+        </div>
+        <button id="prepare-models" type="button">Download / prepare models</button>
+        <p id="model-setup-status" class="hint" role="status">First use downloads missing files. Future sessions reuse them.</p>
+        <p class="hint">Whisper recognizes phrases after a pause, or every 6 seconds during continuous speech. It has no Kyutai semantic VAD.</p>
+      </fieldset>
       <section class="session-strip" aria-label="Session status"><div><span id="status-dot" class="status-dot"></span><strong id="status" role="status">Connecting to local server…</strong></div><span id="profile" class="profile-label">Checking profile</span><span id="clock">00:00</span></section>
       <div id="mode-note" class="mode-note">The configured backend determines which inputs are available.</div>
 
       <section class="metrics" aria-label="Latency measurements">
-        <article class="metric"><div>ASR first partial</div><strong id="metric-asr">—</strong><p>From first captured frame</p></article>
+        <article class="metric"><div>ASR first text</div><strong id="metric-asr">—</strong><p>From first captured frame</p></article>
         <article class="metric"><div>LLM first text</div><strong id="metric-llm">—</strong><p>From draft request</p></article>
         <article class="metric"><div>TTS first PCM</div><strong id="metric-tts">—</strong><p>From phrase commitment</p></article>
         <article class="metric accent"><div>Response playback ACK</div><strong id="metric-playback">—</strong><p>From acoustic turn end · estimate</p></article>

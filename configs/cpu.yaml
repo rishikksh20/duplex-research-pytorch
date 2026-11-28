@@ -1,3 +1,6 @@
 # Explicit CPU overlay; performance must be measured on the target machine.
 models:
+  asr: {device: cpu}
+  acoustic: {device: cpu}
   llm: {device: cpu, dtype: float32}
+  tts: {device: cpu}

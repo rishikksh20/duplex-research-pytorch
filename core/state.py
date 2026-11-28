@@ -32,6 +32,7 @@ class State:
     pause_ns: int = 0
     pause_text_length: int = 0
     queued_samples: int = 0
+    render_pending_samples: int = 0
     user_active: bool = False
     last_speech_ns: int = 0
     speech_start_ns: int = 0
@@ -50,7 +51,7 @@ class State:
 
     @property
     def playing(self):
-        return self.queued_samples > 0 and not self.paused
+        return self.queued_samples + self.render_pending_samples > 0 and not self.paused
 
     def messages(self, system_prompt: str) -> list[dict[str, str]]:
         history = [{"role": "system", "content": system_prompt}]

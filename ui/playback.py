@@ -19,6 +19,7 @@ class Outbox:
 
 class BrowserPlayback:
     acknowledges_flush = True
+    acknowledges_consumption = True
 
     def __init__(self, outbox: Outbox, capacity: int = 12, rate: int = 24000):
         self.outbox = outbox
@@ -26,6 +27,8 @@ class BrowserPlayback:
         self.rate = rate
         self.active_gen = 0
         self.pending: dict[int, tuple[Packet, float]] = {}
+        self.consumed_sequences: set[int] = set()
+        self.last_render = None
         self.notify = None
         self.paused = False
         self.closed = False
@@ -37,7 +40,10 @@ class BrowserPlayback:
     def enqueue(self, packet: Packet):
         if packet.gen_id != self.active_gen:
             raise ValueError("Stale PCM rejected before browser transmission")
-        active = sum(item[0].gen_id == self.active_gen for item in self.pending.values())
+        active = sum(
+            item[0].gen_id == self.active_gen and seq not in self.consumed_sequences
+            for seq, item in self.pending.items()
+        )
         if active >= self.capacity or len(self.pending) >= self.capacity * 4:
             raise RuntimeError("Browser playback credits exhausted")
         self.pending[packet.sequence] = (packet, time.monotonic())
@@ -58,10 +64,12 @@ class BrowserPlayback:
 
     def pause(self):
         self.paused = True
+        self.last_render = None
         self.outbox.emit({"type": "control", "action": "pause", "gen_id": self.active_gen}, 0)
 
     def resume(self):
         self.paused = False
+        self.last_render = None
         self.outbox.emit({"type": "control", "action": "resume", "gen_id": self.active_gen}, 0)
 
     def flush(self, next_gen):
@@ -69,9 +77,51 @@ class BrowserPlayback:
         self.active_gen = next_gen
         self.flush_generation = next_gen
         self.paused = False
+        self.last_render = None
         if not self.closed:
             self.outbox.emit({"type": "control", "action": "flush", "gen_id": next_gen}, 0)
         return in_flight
+
+    async def consumed(self, message):
+        sequence = message.get("seq")
+        entry = self.pending.get(sequence)
+        if entry is None or entry[0].gen_id != message.get("gen_id"):
+            raise ValueError("Consumption receipt does not identify a transmitted packet")
+        if sequence in self.consumed_sequences:
+            raise ValueError("Duplicate consumption receipt")
+        first = min(
+            seq
+            for seq, item in self.pending.items()
+            if item[0].gen_id == entry[0].gen_id and seq not in self.consumed_sequences
+        )
+        if sequence != first:
+            raise ValueError("Consumption receipts must preserve audio order")
+        packet = entry[0]
+        self.consumed_sequences.add(sequence)
+        await self.notify("consumed", packet)
+        start, end, rate = (
+            message.get(key) for key in ("render_start_frame", "render_frame", "render_sample_rate")
+        )
+        if (
+            all(isinstance(value, int) for value in (start, end, rate))
+            and (0 <= start <= end and 8000 <= rate <= 192000)
+            and packet.gen_id == self.active_gen
+        ):
+            previous = self.last_render
+            if previous and previous[:2] == (packet.gen_id, packet.segment_id):
+                gap = max(0, start - previous[2]) / rate * 1000
+                await self.notify(
+                    "playback_timing",
+                    {
+                        "generation_id": packet.gen_id,
+                        "segment_id": packet.segment_id,
+                        "gap_ms": gap,
+                        "render_start_frame": start,
+                        "render_frame": end,
+                        "render_sample_rate": rate,
+                    },
+                )
+            self.last_render = (packet.gen_id, packet.segment_id, end)
 
     async def acknowledge(self, message):
         sequence = message.get("seq")
@@ -81,7 +131,11 @@ class BrowserPlayback:
         first = min(seq for seq, item in self.pending.items() if item[0].gen_id == entry[0].gen_id)
         if sequence != first:
             raise ValueError("Playback ACKs must preserve audio order")
+        # Older clients can still combine consumption and confirmation in one ACK.
+        if sequence not in self.consumed_sequences:
+            await self.consumed(message)
         packet, _ = self.pending.pop(sequence)
+        self.consumed_sequences.discard(sequence)
         await self.notify("played", packet)
 
     async def flushed(self, generation: int):
@@ -91,6 +145,7 @@ class BrowserPlayback:
         self.pending = {
             seq: entry for seq, entry in self.pending.items() if entry[0].gen_id >= generation
         }
+        self.consumed_sequences.intersection_update(self.pending)
         await self.notify("playback_flushed", generation)
 
     async def watchdog(self, timeout_s=10):
@@ -104,3 +159,4 @@ class BrowserPlayback:
     async def close(self):
         self.closed = True
         self.pending.clear()
+        self.consumed_sequences.clear()

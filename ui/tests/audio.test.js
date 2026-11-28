@@ -4,6 +4,47 @@ import fs from "node:fs";
 import vm from "node:vm";
 import { encodePCM, decodePCM, StreamingResampler } from "../static/audio-utils.js";
 import { browserOS, microphoneConstraints, microphoneError } from "../static/microphone.js";
+import { createPlaybackReceipt } from "../static/playback-acks.js";
+
+test("buffer credits are returned before delayed output confirmation", async () => {
+  const messages = [], timers = [];
+  const receipt = createPlaybackReceipt({gen_id: 3, seq: 1, render_start_frame: 0, render_frame: 480},
+    {sampleRate: 24000, currentTime: 0, outputLatency: 0.25},
+    (message) => messages.push(message), () => {},
+    {now: () => 1000, setTimer: (callback, delay) => {timers.push({callback, delay});return 1;}});
+  assert.deepEqual(messages.map((message) => message.type), ["consumed"]);
+  assert.equal(timers[0].delay, 270);
+  timers[0].callback(); await receipt.promise;
+  assert.deepEqual(messages.map((message) => message.type), ["consumed", "played"]);
+});
+
+test("jittered output timers preserve confirmation order and cleanup cancels waiting ACKs", async () => {
+  const messages = [], timers = [];
+  const context = {sampleRate: 24000, currentTime: 0, outputLatency: 0.25};
+  const options = {now: () => 1000, setTimer: (callback) => {timers.push(callback);return 1;}, clearTimer: () => {}};
+  const first = createPlaybackReceipt({gen_id: 1, seq: 1, render_frame: 480}, context,
+    (message) => messages.push(message), () => {}, options);
+  const second = createPlaybackReceipt({gen_id: 1, seq: 2, render_frame: 960}, context,
+    (message) => messages.push(message), () => {}, {...options, previous: first.promise});
+  timers[1](); await Promise.resolve();
+  assert.equal(messages.filter((item) => item.type === "played").length, 0);
+  timers[0](); await second.promise;
+  assert.deepEqual(messages.filter((item) => item.type === "played").map((item) => item.seq), [1, 2]);
+  let unblock;
+  const third = createPlaybackReceipt({gen_id: 1, seq: 3, render_frame: 1440}, context,
+    (message) => messages.push(message), () => {}, {...options, previous: new Promise((resolve) => {unblock = resolve;})});
+  timers[2](); third.cancel(); unblock(); await third.promise; await Promise.resolve();
+  assert.equal(messages.filter((item) => item.type === "played").length, 2);
+});
+
+test("legacy servers receive only the combined played acknowledgement", async () => {
+  const messages = []; let timer;
+  const receipt = createPlaybackReceipt({gen_id: 1, seq: 1, render_frame: 480},
+    {sampleRate: 24000, currentTime: 0}, (message) => messages.push(message), () => {},
+    {now: () => 0, setTimer: (callback) => {timer = callback;}, separateConsumption: false});
+  assert.equal(messages.length, 0); timer(); await receipt.promise;
+  assert.deepEqual(messages.map((item) => item.type), ["played"]);
+});
 
 test("OS detection distinguishes desktop macOS from iPad and other browser hosts", () => {
   assert.equal(browserOS({ userAgentData: { platform: "macOS" } }), "macOS");

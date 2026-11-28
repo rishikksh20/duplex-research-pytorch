@@ -51,6 +51,8 @@ class LatencyMetrics:
                 self.values["turn_to_playback_ack_ms"].append((now - self.last_speech_end_ns) / 1e6)
         elif kind == "policy_tick":
             self.values["rule_compute_ms"].append(event["duration_ms"])
+        elif kind == "playback_timing":
+            self.values["playback_gap_ms"].append(event["gap_ms"])
         for mapping in (self.generation, self.segments):
             while len(mapping) > 64:
                 mapping.pop(next(iter(mapping)))

@@ -42,7 +42,7 @@ async def test_browser_history_requires_ordered_render_ack():
     with pytest.raises(ValueError, match="order"):
         await sink.acknowledge({"gen_id": 0, "seq": 2})
     await sink.acknowledge({"gen_id": 0, "seq": 1})
-    assert played == [("played", first)]
+    assert played == [("consumed", first), ("played", first)]
     with pytest.raises(ValueError):
         await sink.acknowledge({"gen_id": 0, "seq": 999})
     assert sink.flush(1) == {(0, 1)}

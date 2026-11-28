@@ -17,7 +17,9 @@ class StreamWorker:
         self.lock = asyncio.Lock()
         self.stops: dict[int, threading.Event] = {}
         self.poisoned = False
+        self.closed = False
         self.cancelled: set[int] = set()
+        self.threads: dict[int, threading.Thread] = {}
 
     def cancel(self, gen_id: int) -> None:
         self.cancelled.add(gen_id)
@@ -28,6 +30,8 @@ class StreamWorker:
 
     async def stream(self, gen_id: int, producer: Callable) -> AsyncIterator:
         async with self.lock:
+            if self.closed:
+                raise RuntimeError("Model worker is closed; start a new session")
             if gen_id in self.cancelled:
                 return
             if self.poisoned:
@@ -58,6 +62,7 @@ class StreamWorker:
                     done.set()
 
             thread = threading.Thread(target=run, name=f"model-{gen_id}", daemon=True)
+            self.threads[gen_id] = thread
             thread.start()
             try:
                 while not stop.is_set():
@@ -74,13 +79,22 @@ class StreamWorker:
             finally:
                 stop.set()
                 await asyncio.to_thread(thread.join, self.timeout_s)
-                self.stops.pop(gen_id, None)
                 if thread.is_alive():
                     self.poisoned = True
                     raise RuntimeError(
                         "Model cancellation timed out; mutable state cannot be reused"
                     )
+                self.stops.pop(gen_id, None)
+                self.threads.pop(gen_id, None)
 
     async def close(self):
+        self.closed = True
         for stop in self.stops.values():
             stop.set()
+        for gen_id, thread in list(self.threads.items()):
+            await asyncio.to_thread(thread.join, self.timeout_s)
+            if thread.is_alive():
+                self.poisoned = True
+                raise RuntimeError("Model worker failed to stop; model state cannot be released")
+            self.threads.pop(gen_id, None)
+            self.stops.pop(gen_id, None)

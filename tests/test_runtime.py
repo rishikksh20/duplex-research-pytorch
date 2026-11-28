@@ -1,6 +1,8 @@
 import asyncio
 import json
+import threading
 import time
+import weakref
 
 import numpy as np
 import pytest
@@ -136,6 +138,49 @@ async def test_worker_cancellation_unblocks_a_full_output_queue():
     await asyncio.wait_for(stream.aclose(), 2)
     assert not worker.poisoned
     assert not worker.stops
+
+
+async def test_worker_close_joins_producer_before_model_state_can_be_released():
+    worker = StreamWorker(capacity=1, timeout_s=1)
+    finished = threading.Event()
+
+    def producer(publish, stop):
+        publish("first")
+        stop.wait()
+        finished.set()
+
+    stream = worker.stream(1, producer)
+    assert await anext(stream) == "first"
+    await worker.close()
+    assert finished.is_set() and not worker.threads
+    await stream.aclose()
+    with pytest.raises(RuntimeError, match="closed"):
+        await anext(worker.stream(2, producer))
+
+
+@pytest.mark.parametrize("provider", ["hf", "pocket", "mlx", "pocket_mlx"])
+async def test_closed_adapter_releases_model_even_when_adapter_owner_is_retained(provider):
+    from core.config import LLMConfig, TTSConfig
+    from core.llm.huggingface import HuggingFaceLLM
+    from core.llm.mlx import MLXLLM
+    from core.tts.mlx import MLXPocketTTS
+    from core.tts.pocket import PocketTTS
+
+    class Model:
+        pass
+
+    factories = {
+        "hf": lambda: HuggingFaceLLM(LLMConfig(device="cpu")),
+        "pocket": lambda: PocketTTS(TTSConfig()),
+        "mlx": lambda: MLXLLM(LLMConfig(provider="mlx", device="mlx")),
+        "pocket_mlx": lambda: MLXPocketTTS(TTSConfig(provider="pocket_mlx", device="mlx")),
+    }
+    adapter = factories[provider]()
+    adapter.model = Model()
+    model_ref = weakref.ref(adapter.model)
+    # Keep the adapter alive after close, as a session task/closure can do.
+    await adapter.close()
+    assert model_ref() is None
 
 
 async def test_reconnect_uses_a_new_session_with_clean_capture_state(tmp_path):

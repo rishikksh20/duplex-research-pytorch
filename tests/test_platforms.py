@@ -6,6 +6,22 @@ from core.config import Config, load_config
 from core.utils.platforms import host_profile, validate_torch_device
 
 
+@pytest.fixture(autouse=True)
+def isolate_os_tests_from_real_torch_import(monkeypatch):
+    # platform.system is process-global. Importing Linux Torch while it is patched
+    # to Darwin can poison Torch's one-time native initialization.
+    monkeypatch.setattr(
+        "core.utils.platforms.accelerator_info",
+        lambda: {
+            "torch_installed": False,
+            "cuda_available": False,
+            "devices": [],
+            "cuda_build": None,
+            "error": None,
+        },
+    )
+
+
 def test_macos_overlay_keeps_real_models_and_explicit_cpu():
     config = load_config(["configs/local.yaml", "configs/macos.yaml"])
     assert config.models.asr.provider == "kyutai_rust"

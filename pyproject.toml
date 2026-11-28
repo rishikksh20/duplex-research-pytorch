@@ -18,6 +18,11 @@ dependencies = [
 models = ["torch>=2.5,<3", "transformers>=4.51,<6", "accelerate>=1.5,<2", "pocket-tts>=1,<2"]
 audio = ["sounddevice>=0.5,<1"]
 ui = ["fastapi>=0.115,<1", "uvicorn>=0.34,<1"]
+mlx = [
+  "mlx-lm>=0.32.2,<0.33; sys_platform == 'darwin' and platform_machine == 'arm64'",
+  "mlx-whisper>=0.4.3,<0.5; sys_platform == 'darwin' and platform_machine == 'arm64'",
+  "mlx-audio>=0.6.8,<0.7; sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
 
 [dependency-groups]
 dev = ["pytest>=8.3,<10", "pytest-asyncio>=0.25,<2", "ruff>=0.11,<1", "httpx>=0.28,<1"]

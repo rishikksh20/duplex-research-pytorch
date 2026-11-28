@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import time
+from dataclasses import asdict
 
 import numpy as np
 import soundfile as sf
@@ -21,6 +22,7 @@ async def run(args):
         import torch
 
         torch.set_num_threads(config.runtime.cpu_threads)
+        torch.manual_seed(config.seed)
     models = build_specialists(config)
     if args.component == "acoustic":
         await asyncio.to_thread(models.acoustic.load)
@@ -65,9 +67,16 @@ async def run(args):
                 output.append(chunk)
                 if args.cancel_after and time.perf_counter() - loaded >= args.cancel_after:
                     await model.cancel(0)
+            generation_s = time.perf_counter() - loaded
+            audio_s = sum(map(len, output)) / model.sample_rate
             if output:
                 sf.write(args.output, np.concatenate(output), model.sample_rate)
-            output = {"file": args.output, "samples": sum(map(len, output))}
+            output = {
+                "file": args.output,
+                "samples": sum(map(len, output)),
+                "audio_seconds": audio_s,
+                "real_time_factor": generation_s / audio_s if audio_s else None,
+            }
         elif args.component == "asr":
             if not args.file:
                 raise ValueError("--file is required for ASR smoke testing")
@@ -115,6 +124,8 @@ async def run(args):
                     "first_output_ms": first_ms,
                     "elapsed_ms": (time.perf_counter() - loaded) * 1000,
                     "output": output,
+                    "capabilities": asdict(model.capabilities),
+                    "runtime_details": getattr(model, "runtime_details", {}),
                 }
             )
         )

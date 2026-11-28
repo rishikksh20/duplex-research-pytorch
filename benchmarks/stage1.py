@@ -78,6 +78,9 @@ def summarize(path: Path) -> dict:
         "capture_packets_during_playback": sum(event["during_playback"] for event in capture),
         "stale_pcm_rejected": sum(event["kind"] == "stale_pcm_rejected" for event in events),
         "audio_starvation_events": sum(event["kind"] == "audio_starvation" for event in events),
+        "within_phrase_playback_gap_ms": quantiles(
+            [event["gap_ms"] for event in events if event["kind"] == "playback_timing"]
+        ),
         "queue_overload_events": sum(event["kind"] == "queue_overload" for event in events),
         "faults": [event for event in events if event["kind"] in {"fault", "shutdown_fault"}],
         "peak_rss_kib": next(

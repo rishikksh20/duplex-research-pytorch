@@ -7,6 +7,8 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Positive = Annotated[int, Field(gt=0)]
+TorchDevice = Annotated[str, Field(pattern=r"^(cpu|mps|cuda(?::[0-9]+)?)$")]
+CudaOrCPU = Annotated[str, Field(pattern=r"^(cpu|cuda(?::[0-9]+)?)$")]
 
 
 class Settings(BaseModel):
@@ -48,11 +50,14 @@ class WorkerConfig(Settings):
 
 
 class ASRConfig(Settings):
-    provider: Literal["mock", "kyutai_rust"] = "mock"
+    provider: Literal["mock", "kyutai_rust", "whisper", "mlx_whisper"] = "mock"
     id: str = "kyutai/stt-1b-en_fr"
     artifact: str = "kyutai/stt-1b-en_fr-candle"
     revision: str | None = None
     device: str = "cuda"
+    checkpoint_path: str | None = None
+    window_s: float = Field(default=6, ge=1, le=15)
+    silence_ms: int = Field(default=640, ge=160, le=2000)
     url: str = "ws://127.0.0.1:8080/api/asr-streaming"
     api_key_env: str = "KYUTAI_API_KEY"
     sample_rate: Literal[24000] = 24000
@@ -63,6 +68,18 @@ class ASRConfig(Settings):
     fallback: None = None
     worker: WorkerConfig = Field(default_factory=WorkerConfig)
     connect_timeout_s: float = Field(default=10, gt=0)
+
+    @model_validator(mode="after")
+    def worker_device_matches(self) -> Self:
+        if (
+            self.provider == "kyutai_rust"
+            and self.device != "cpu"
+            and "--cpu" in self.worker.command
+        ):
+            raise ValueError(
+                "ASR requests an accelerator but the owned worker command contains --cpu"
+            )
+        return self
 
 
 class AcousticConfig(Settings):
@@ -76,10 +93,12 @@ class AcousticConfig(Settings):
 
 
 class LLMConfig(Settings):
-    provider: Literal["mock", "hf"] = "mock"
+    provider: Literal["mock", "hf", "mlx"] = "mock"
     id: str = "LiquidAI/LFM3-1.7B"
-    device: str = "cuda"
-    dtype: Literal["float32", "float16", "bfloat16"] = "bfloat16"
+    device: TorchDevice | Literal["mlx"] = "cuda"
+    checkpoint_path: str | None = None
+    dtype: Literal["auto", "float32", "float16", "bfloat16"] = "bfloat16"
+    attn_implementation: Literal["eager", "sdpa"] | None = None
     context: Positive = 4096
     max_new_tokens: Positive = 256
     temperature: float = Field(default=0.2, ge=0)
@@ -91,8 +110,10 @@ class LLMConfig(Settings):
 
 
 class TTSConfig(Settings):
-    provider: Literal["mock", "pocket"] = "mock"
-    device: Literal["cpu"] = "cpu"
+    provider: Literal["mock", "pocket", "pocket_mlx"] = "mock"
+    id: str = "kyutai/pocket-tts"
+    device: CudaOrCPU | Literal["mlx"] = "cpu"
+    checkpoint_path: str | None = None
     voice: str = "alba"
     revision: str | None = None
     config_path: str | None = None
@@ -177,10 +198,19 @@ class Config(Settings):
             raise ValueError("Live flush is unverified for Stage 1; leave flush.enabled=false")
         if self.models.acoustic.provider == "vap" and not self.models.acoustic.checkpoint:
             raise ValueError("VAP requires a local checkpoint")
-        if self.language != "en" and self.models.tts.provider == "pocket":
+        if self.language != "en" and self.models.tts.provider in {"pocket", "pocket_mlx"}:
             raise ValueError(
                 "This Pocket voice profile is English-only; select a validated profile"
             )
+        for model, mlx_provider in (
+            (self.models.asr, "mlx_whisper"),
+            (self.models.llm, "mlx"),
+            (self.models.tts, "pocket_mlx"),
+        ):
+            if model.provider == mlx_provider and model.device != "mlx":
+                raise ValueError(f"{mlx_provider} requires device=mlx")
+            if model.device == "mlx" and model.provider != mlx_provider:
+                raise ValueError(f"{model.provider} cannot run with device=mlx")
         return self
 
 
@@ -198,6 +228,12 @@ def merge(base: dict, overlay: dict) -> dict:
 def load_config(paths: list[str | Path], overrides: list[str] | None = None) -> Config:
     raw: dict = {}
     for path in paths:
+        if not Path(path).is_file():
+            raise ValueError(
+                f"Config not found: {path}. For the browser demo use "
+                "'uv run --extra ui --extra models python inference.py --ui' "
+                "and choose models/devices on the page."
+            )
         value = yaml.safe_load(Path(path).read_text()) or {}
         if not isinstance(value, dict):
             raise ValueError(f"{path}: expected a YAML mapping")

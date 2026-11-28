@@ -11,6 +11,12 @@
 - The local browser test harness lives in `ui/`. It uses streaming and deterministic
   rules to measure the specialist flow before training. Keep mock tones visibly
   labelled; use the configured real providers for microphone recognition.
+- The default `inference.py --ui` uses explicit per-component model/device choices,
+  first-use downloads and a device-independent HF file cache. Keep generated asset
+  receipts internal; never require hand-created resolved YAML for that flow.
+  Local Whisper is phrase buffered and lacks Kyutai semantic VAD/alignment; label
+  that difference. MLX means native MLX, never an alias for PyTorch MPS. Preserve
+  the advanced Rust/Candle profiles and their stricter manifest checks.
 - Put training/preparation helpers in `script/`; keep `inference.py` and `train.py`
   as repository-root entrypoints. Use `configs/`, `data/`, and `benchmarks/` for
   their respective artifacts. Stage 1 has no model or policy training.
@@ -25,6 +31,10 @@
   use an explicit interruption marker when word alignment is unavailable.
 - Keep draft/commit/played state separate, bounded queues and caches, and priority
   emergency stop. Never execute side effects while drafting.
+- Return browser audio credits on validated worklet consumption, separately from
+  delayed output confirmation. Consumption must never commit played history or
+  complete a response; track output still awaiting confirmation and reject stale
+  generation receipts. Keep both packet collections bounded.
 - Preserve capture/sample indices and separate observation availability times.
   Future annotations may label examples but may not become policy observations.
 - Unsupported capabilities must fail explicitly. Never silently change models,

@@ -33,7 +33,9 @@ def verify_manifest(config: Config):
         if model.provider == "mock":
             continue
         record = manifest["models"].get(name, {})
-        expected_id = model.artifact if name == "asr" else model.id
+        expected_id = (
+            model.artifact if name == "asr" and model.provider == "kyutai_rust" else model.id
+        )
         if record.get("repo_id") != expected_id or record.get("revision") != model.revision:
             raise ValueError(f"{name}: configured identity/revision differs from manifest")
         if not re.fullmatch(r"[0-9a-f]{40}", model.revision or ""):

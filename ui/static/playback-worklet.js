@@ -37,6 +37,7 @@ class DuplexPlayback extends AudioWorkletProcessor {
     let position = 0;
     while (position < output.length && this.queue.length) {
       const packet = this.queue[0];
+      if (this.offset === 0) packet.renderStartFrame = currentFrame + position;
       const count = Math.min(output.length - position, packet.pcm.length - this.offset);
       output.set(packet.pcm.subarray(this.offset, this.offset + count), position);
       this.offset += count;
@@ -46,7 +47,7 @@ class DuplexPlayback extends AudioWorkletProcessor {
         this.queue.shift();
         this.offset = 0;
         this.port.postMessage({ type: "played", gen_id: packet.gen_id, seq: packet.seq,
-          render_frame: currentFrame + position });
+          render_start_frame: packet.renderStartFrame, render_frame: currentFrame + position });
       }
     }
     return true;

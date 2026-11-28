@@ -3,19 +3,23 @@
 import asyncio
 import contextlib
 import json
+import logging
+import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from core.config import Config, merge
 from core.duplex import DuplexEngine
 from core.registry import build_specialists
+from core.utils.memory import release_runtime_memory
 from core.utils.platforms import host_profile
 from core.utils.replay import load_scenario, replay_scenario
 from ui.metrics import LatencyMetrics
+from ui.models import ModelSelection, catalog, prepare_selection
 from ui.playback import BrowserPlayback, Outbox
 from ui.protocol import MicrophoneInput, StartRequest
 
@@ -41,9 +45,12 @@ VISIBLE_EVENTS = {
 }
 
 
-def create_app(config: Config) -> FastAPI:
+def create_app(config: Config, interactive: bool = False) -> FastAPI:
     app = FastAPI(title="ADSD streaming and rule-based orchestration demo")
     app.state.busy = False
+    app.state.preparation = None
+    app.state.preparation_task = None
+    app.state.prepared_config = None
     scenarios = {path.stem: path for path in SCENARIOS.glob("*.json")}
     mock = all(
         model.provider == "mock"
@@ -67,21 +74,26 @@ def create_app(config: Config) -> FastAPI:
 
     @app.get("/api/status")
     async def status():
-        host = host_profile(config)
+        host = await asyncio.to_thread(host_profile, config)
         return {
             "mode": "mock" if mock else "mixed" if mixed else "real",
             "busy": app.state.busy,
-            "microphone_available": config.models.asr.provider != "mock",
-            "scenario_available": mock,
+            "interactive": interactive,
+            "microphone_available": interactive or config.models.asr.provider != "mock",
+            "scenario_available": interactive or mock,
             "host": host,
             "microphone_reason": (
-                "Live transcription needs a real ASR profile. This launch uses scripted mock ASR. "
+                "Choose models/devices below. Start downloads missing files; later runs reuse them."
+                if interactive
+                else "Live transcription needs a real ASR profile. This launch uses mock ASR. "
                 "Check your microphone below, then follow the real-model setup guide."
                 if config.models.asr.provider == "mock"
                 else "Speech recognition uses the configured Kyutai worker; it must be running."
             ),
             "launch_command": (
-                "uv run --extra ui --extra models python inference.py --ui "
+                "uv run --extra ui --extra models --extra mlx python inference.py --ui"
+                if interactive
+                else "uv run --extra ui --extra models python inference.py --ui "
                 "--config configs/local.yaml --config configs/resolved-pocket.yaml "
                 "--config configs/resolved-assets.yaml "
                 f"--config {host['recommended_overlay']} --config configs/browser.yaml"
@@ -104,6 +116,63 @@ def create_app(config: Config) -> FastAPI:
             "silence_ms": config.scheduler.silence_ms,
         }
 
+    @app.get("/api/models")
+    async def model_options():
+        return await asyncio.to_thread(catalog)
+
+    @app.post("/api/models/prepare")
+    async def prepare_models(selection: ModelSelection, request: Request):
+        origin = request.headers.get("origin")
+        if origin and urlsplit(origin).netloc != request.headers.get("host"):
+            raise HTTPException(403, "Cross-origin setup is not allowed")
+        if not interactive:
+            raise HTTPException(
+                400, "Restart with inference.py --ui without --config to use model selection"
+            )
+        if app.state.busy or (app.state.preparation_task and not app.state.preparation_task.done()):
+            raise HTTPException(409, "Stop the current session or wait for model preparation")
+        job = {
+            "id": uuid.uuid4().hex,
+            "state": "preparing",
+            "message": "Checking selected devices…",
+        }
+        app.state.preparation = job
+        app.state.prepared_config = None
+        loop = asyncio.get_running_loop()
+
+        def progress(message):
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(job.update, {"message": message})
+
+        async def work():
+            try:
+                settings = await asyncio.to_thread(prepare_selection, config, selection, progress)
+                app.state.prepared_config = settings
+                job.update(
+                    state="ready",
+                    message="Models cached. Ready to load on the selected devices.",
+                    models={
+                        name: {
+                            "provider": getattr(settings.models, name).provider,
+                            "id": getattr(settings.models, name).id,
+                            "device": getattr(settings.models, name).device,
+                        }
+                        for name in ("asr", "llm", "tts")
+                    },
+                )
+            except Exception as exc:
+                job.update(state="error", message=str(exc))
+
+        app.state.preparation_task = asyncio.create_task(work(), name="prepare-demo-models")
+        return job
+
+    @app.get("/api/models/preparation/{job_id}")
+    async def preparation_status(job_id: str):
+        job = app.state.preparation
+        if job is None or job["id"] != job_id:
+            raise HTTPException(404, "This model selection expired; prepare it again")
+        return job
+
     @app.websocket("/ws")
     async def session(socket: WebSocket):
         # A local microphone endpoint must not accept cross-origin browser requests.
@@ -112,6 +181,12 @@ def create_app(config: Config) -> FastAPI:
             await socket.close(code=1008)
             return
         await socket.accept()
+        if app.state.preparation_task and not app.state.preparation_task.done():
+            await socket.send_json(
+                {"type": "error", "message": "Models are preparing; wait for setup to finish."}
+            )
+            await socket.close(code=1008)
+            return
         if app.state.busy:
             await socket.send_json({"type": "error", "message": "Another session is active."})
             await socket.close(code=1008)
@@ -127,22 +202,29 @@ def create_app(config: Config) -> FastAPI:
             request = StartRequest.model_validate(
                 await asyncio.wait_for(socket.receive_json(), timeout=10)
             )
+            selected_config = config
+            if interactive and request.mode == "microphone":
+                job = app.state.preparation
+                if not job or request.prepared_id != job["id"] or job["state"] != "ready":
+                    raise ValueError("Prepare the selected models before starting the microphone")
+                selected_config = app.state.prepared_config
             if request.mode == "scenario" and (not mock or request.scenario not in scenarios):
                 raise ValueError("Choose an available fixture with the all-mock profile")
-            if request.mode == "microphone" and config.models.asr.provider == "mock":
+            if request.mode == "microphone" and selected_config.models.asr.provider == "mock":
                 raise ValueError("Microphone recognition requires a real ASR profile")
             scenario = (
                 load_scenario(scenarios[request.scenario]) if request.mode == "scenario" else None
             )
             settings = Config.model_validate(
                 merge(
-                    config.model_dump(),
+                    selected_config.model_dump(),
                     {
                         "transport": {"type": "websocket"},
                         "scheduler": {
                             "silence_ms": request.silence_ms,
                             "semantic_silence_ms": request.silence_ms,
                         },
+                        "models": {"asr": {"silence_ms": request.silence_ms}},
                     },
                 )
             )
@@ -202,6 +284,7 @@ def create_app(config: Config) -> FastAPI:
             outbox.emit(
                 {
                     "type": "ready",
+                    "playback_consumption": True,
                     "mode": request.mode,
                     "sample_rate": 24000,
                     "frame_ms": settings.runtime.audio_ms,
@@ -222,6 +305,8 @@ def create_app(config: Config) -> FastAPI:
                         await microphone.push(message, engine)
                     elif kind == "played":
                         await playback.acknowledge(message)
+                    elif kind == "consumed":
+                        await playback.consumed(message)
                     elif kind == "flushed":
                         await playback.flushed(message.get("gen_id"))
                     elif kind == "interrupt":
@@ -281,6 +366,11 @@ def create_app(config: Config) -> FastAPI:
                         playback.closed = True
                     await engine.close()
             finally:
+                engine = None
+                try:
+                    await asyncio.to_thread(release_runtime_memory)
+                except Exception:
+                    logging.getLogger(__name__).exception("Post-session memory cleanup failed")
                 with contextlib.suppress(Exception):
                     await socket.close()
                 app.state.busy = False
@@ -289,14 +379,14 @@ def create_app(config: Config) -> FastAPI:
     return app
 
 
-async def serve(config: Config):
+async def serve(config: Config, interactive: bool = False):
     import uvicorn
 
     if config.transport.host not in {"127.0.0.1", "localhost", "::1"}:
         raise ValueError("This unauthenticated local demo must bind to loopback")
     server = uvicorn.Server(
         uvicorn.Config(
-            create_app(config),
+            create_app(config, interactive=interactive),
             host=config.transport.host,
             port=config.transport.port,
             ws_max_size=65536,

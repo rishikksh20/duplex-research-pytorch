@@ -62,6 +62,7 @@ class RuleBasedOrchestrator:
             and not state.generating
             and not state.synthesizing
             and not state.queued_samples
+            and not state.render_pending_samples
             and (now_ns - state.speech_start_ns) / 1e6 >= cfg.ack_after_ms
             and (now_ns - state.last_ack_ns) / 1e6 >= cfg.ack_cooldown_ms
         ):

@@ -1,0 +1,7 @@
+# Explicit Linux NVIDIA profile. No device fallback when CUDA is unavailable.
+# The external moshi-server must be built with --features cuda and run without --cpu.
+models:
+  asr: {device: cuda}
+  acoustic: {device: cpu}
+  llm: {device: "cuda:0", dtype: auto, context: 2048}
+  tts: {device: cpu}

@@ -1,10 +1,11 @@
 import { decodePCM, encodePCM, StreamingResampler } from "./audio-utils.js";
 import { browserOS, microphoneConstraints, microphoneError } from "./microphone.js";
+import { createPlaybackReceipt } from "./playback-acks.js";
 
 const $ = (id) => document.getElementById(id);
-const labels = { asr_first_partial_ms: "ASR first partial", llm_first_text_ms: "LLM first text",
+const labels = { asr_first_partial_ms: "ASR first text", llm_first_text_ms: "LLM first text",
   tts_first_pcm_ms: "TTS first PCM", turn_to_playback_ack_ms: "Turn to playback ACK",
-  rule_compute_ms: "Rule compute" };
+  rule_compute_ms: "Rule compute", playback_gap_ms: "Within-phrase playback gap" };
 const scenarioNames = { basic: "Basic question", correction: "Correction during output",
   backchannel: "Listener acknowledgement", hesitation: "Pause within a thought" };
 let profile, socket, context, playbackNode, captureNode, mediaStream, microphoneSource, mutedSink;
@@ -14,6 +15,10 @@ let currentDraft = "", currentDraftGeneration = null, lastTranscript = "";
 let resampler, pendingAcks = new Map();
 let checkingMicrophone = false, audioEpoch = 0;
 let sessionTimer;
+let separateConsumption = false;
+let lastPlaybackAck = Promise.resolve();
+let modelOptions, preparedId, preparedModels, preparing = false, initialModels;
+const components = ["asr", "llm", "tts"];
 const levels = { user: Array(100).fill(0), assistant: Array(100).fill(0) };
 
 function status(message, active = false) {
@@ -32,16 +37,87 @@ function send(message) {
   if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
 }
 function updateControls() {
-  const busy = running || checkingMicrophone;
+  const busy = running || checkingMicrophone || preparing;
   const microphone = $("source").value === "microphone";
-  $("start").disabled = busy || !profile || (microphone && !profile.microphone_available);
+  const unavailable = profile?.interactive && microphone && (!modelOptions || components.some(
+    (name) => !modelOptions.devices[$(`${name}-device`).value]?.available));
+  $("start").disabled = busy || !profile || unavailable || (microphone && !profile.microphone_available);
   $("stop").disabled = !busy;
   $("interrupt").disabled = !running || socket?.readyState !== WebSocket.OPEN;
   $("check-microphone").disabled = busy || !profile;
   for (const id of ["source", "scenario", "silence", "microphone-device", "session-duration"]) $(id).disabled = busy;
+  for (const name of components) for (const suffix of ["choice", "device"]) $(`${name}-${suffix}`).disabled = busy;
+  $("prepare-models").disabled = busy || unavailable;
+  $("model-picker").hidden = !profile?.interactive || !microphone;
   $("scenario-field").hidden = $("source").value !== "scenario";
   $("input-help").textContent = microphone ? profile?.microphone_reason || "Loading profile…"
     : "Scripted input. Use Check microphone to test your input device locally.";
+}
+
+function modelSelection() {
+  return Object.fromEntries(components.map((name) => [name, {
+    model: $(`${name}-choice`).value, device: $(`${name}-device`).value,
+  }]));
+}
+function showModels() {
+  for (const name of components) {
+    const model = profile.models[name];
+    $(`${name}-model`).textContent = model.provider === "mock" ? "Mock · scripted fixture"
+      : `${model.id || model.provider} · ${model.device}`;
+  }
+}
+async function setupModelPicker() {
+  const response = await fetch("/api/models");
+  if (!response.ok) throw new Error("Could not load model/device choices.");
+  modelOptions = await response.json();
+  let saved;
+  try { saved = JSON.parse(localStorage.getItem("duplex-model-selection")); } catch { saved = null; }
+  for (const name of components) {
+    const choice = $(`${name}-choice`), device = $(`${name}-device`);
+    choice.replaceChildren(...modelOptions.models[name].map((model) => new Option(model.label, model.id)));
+    device.replaceChildren(...Object.entries(modelOptions.devices).map(([id, info]) => {
+      const label = id === "mlx" ? "MLX · Apple Silicon" : id.toUpperCase();
+      const option = new Option(info.available ? label : `${label} · unavailable`, id);
+      option.disabled = !info.available; option.title = info.reason; return option;
+    }));
+    const selected = saved?.[name] || modelOptions.defaults[name];
+    if (!modelOptions.models[name].some((item) => item.id === selected.model)
+      || !modelOptions.devices[selected.device]) {
+      throw new Error("Saved model choices are no longer supported. Clear this site's saved data and choose again.");
+    }
+    choice.value = selected.model; device.value = selected.device;
+    // An unavailable saved GPU stays selected until the user explicitly changes it.
+    const changed = () => {
+      preparedId = null;
+      try { localStorage.setItem("duplex-model-selection", JSON.stringify(modelSelection())); } catch { /* Storage is optional. */ }
+      $("model-setup-status").textContent = "Selected models will be prepared on Start. Existing downloads are reused.";
+      updateControls();
+    };
+    choice.addEventListener("change", changed); device.addEventListener("change", changed);
+  }
+  $("model-setup-status").textContent = modelOptions.note;
+}
+async function prepareModels(epoch) {
+  if (preparedId) { profile.models = preparedModels; showModels(); return; }
+  preparing = true; updateControls();
+  try {
+    const response = await fetch("/api/models/prepare", {method: "POST",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify(modelSelection())});
+    let job = await response.json();
+    if (!response.ok) throw new Error(job.detail || "Could not prepare selected models.");
+    while (job.state === "preparing") {
+      if (epoch !== audioEpoch) return;
+      $("model-setup-status").textContent = job.message; status(job.message);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const poll = await fetch(`/api/models/preparation/${job.id}`);
+      job = await poll.json();
+      if (!poll.ok) throw new Error(job.detail || "Model preparation expired.");
+    }
+    if (epoch !== audioEpoch) return;
+    if (job.state !== "ready") throw new Error(job.message);
+    preparedId = job.id; preparedModels = job.models; profile.models = job.models;
+    $("model-setup-status").textContent = job.message; showModels();
+  } finally { preparing = false; updateControls(); }
 }
 function drawWave(channel, level) {
   levels[channel].push(Math.min(1, level * 5));
@@ -108,6 +184,13 @@ function appendEvent(event) {
     lastTranscript = "";
   } else if (event.kind === "action") {
     $("rule-action").textContent = `Rule: ${event.floor} / ${event.generation} / ${event.emission}`;
+  } else if (event.kind === "model_ready" && ["asr", "llm", "tts"].includes(event.provider)) {
+    const model = profile.models[event.provider];
+    if (model.provider !== "mock") {
+      const details = event.runtime_details || {};
+      const device = event.capabilities?.device || model.device;
+      $(`${event.provider}-model`).textContent = `${model.id || model.provider} · ${device}${details.dtype ? ` · ${details.dtype}` : ""}${event.provider === "asr" && model.provider === "kyutai_rust" ? " (worker setting)" : " (loaded)"}`;
+    }
   }
 }
 function snapshot(message) {
@@ -123,18 +206,10 @@ function snapshot(message) {
 }
 
 function acknowledgeRendered(message) {
-  let resolve;
-  const promise = new Promise((done) => { resolve = done; });
-  const renderedTime = message.render_frame / context.sampleRate;
-  const stamp = context.getOutputTimestamp?.();
-  const target = stamp?.performanceTime > 0
-    ? stamp.performanceTime + (renderedTime - stamp.contextTime) * 1000
-    : performance.now() + (renderedTime - context.currentTime + (context.outputLatency || context.baseLatency || 0)) * 1000;
-  const timer = setTimeout(() => {
-    send({ type: "played", gen_id: message.gen_id, seq: message.seq });
-    pendingAcks.delete(message.seq); resolve();
-  }, Math.max(0, target - performance.now()));
-  pendingAcks.set(message.seq, { gen: message.gen_id, promise, resolve, timer });
+  const receipt = createPlaybackReceipt(message, context, send,
+    () => pendingAcks.delete(message.seq), { separateConsumption, previous: lastPlaybackAck });
+  lastPlaybackAck = receipt.promise;
+  pendingAcks.set(message.seq, receipt);
 }
 
 async function refreshMicrophones() {
@@ -230,11 +305,12 @@ async function cleanupAudio() {
   }
   microphoneSource?.disconnect(); captureNode?.disconnect(); mutedSink?.disconnect();
   playbackNode?.disconnect(); mediaStream?.getTracks().forEach((track) => { track.onended = null; track.stop(); });
-  for (const ack of pendingAcks.values()) { clearTimeout(ack.timer); ack.resolve(); }
+  for (const ack of pendingAcks.values()) ack.cancel();
   pendingAcks.clear();
+  lastPlaybackAck = Promise.resolve();
   const closingContext = context;
   context = null; microphoneSource = captureNode = mutedSink = playbackNode = mediaStream = null;
-  clearInterval(clockTimer); clearTimeout(sessionTimer); running = checkingMicrophone = false;
+  clearInterval(clockTimer); clearTimeout(sessionTimer); running = checkingMicrophone = preparing = false;
   $("mic-state").textContent = "Inactive";
   $("asr-badge").textContent = "STOPPED";
   $("llm-badge").textContent = $("tts-badge").textContent = "IDLE";
@@ -274,19 +350,31 @@ async function startSession() {
   updateMetrics({}); status("Preparing browser audio…");
   try {
     const microphone = $("source").value === "microphone";
+    if (profile.interactive && microphone) {
+      await prepareModels(epoch);
+      if (epoch !== audioEpoch) return;
+    } else if (profile.interactive) {
+      profile.models = initialModels; showModels();
+    }
     await prepareAudio(microphone, epoch);
     if (epoch !== audioEpoch) return;
     const scheme = location.protocol === "https:" ? "wss" : "ws";
     socket = new WebSocket(`${scheme}://${location.host}/ws`);
     socket.onopen = () => { updateControls(); send({ type: "start", version: 1, mode: $("source").value,
       scenario: $("scenario").value, sample_rate: context.sampleRate,
-      silence_ms: Number($("silence").value) }); };
+      silence_ms: Number($("silence").value),
+      prepared_id: profile.interactive && microphone ? preparedId : null }); };
     socket.onmessage = ({ data }) => {
       if (epoch !== audioEpoch) return;
       try {
         const message = JSON.parse(data);
         if (message.type === "status") status(message.message);
         else if (message.type === "ready") {
+          separateConsumption = message.playback_consumption === true;
+          if (profile.interactive) {
+            profile.mode = microphone ? "real" : "mock";
+            $("profile").textContent = microphone ? "LOCAL REAL MODELS" : "MOCK · SCRIPTED TEXT + TONES";
+          }
           startedAt = performance.now();
           status(microphone ? "Listening · speak naturally" : "Running scripted scenario", true);
           $("mic-state").textContent = microphone ? "Active throughout output" : "Scripted input";
@@ -310,7 +398,10 @@ async function startSession() {
         else if (message.type === "complete") {
           showHistory(message.history); updateMetrics(message.metrics); status("Scenario complete");
           $("trace").textContent = message.trace;
-        } else if (message.type === "error") { showError(message.message); status("Session failed"); }
+        } else if (message.type === "error") {
+          if (profile.interactive && microphone) preparedId = null;
+          showError(message.message); status("Session failed");
+        }
       } catch (error) { showError(error); stopSession(); }
     };
     socket.onerror = () => {
@@ -328,6 +419,7 @@ async function startSession() {
   }
 }
 function stopSession() {
+  if (preparing) $("model-setup-status").textContent = "Setup stopped on this page. Any download already running continues into the reusable server cache.";
   microphoneSource?.disconnect();
   playbackNode?.port.postMessage({ action: "pause", gen_id: generation });
   send({ type: "stop" }); socket?.close();
@@ -335,13 +427,19 @@ function stopSession() {
 }
 
 $("start").addEventListener("click", startSession);
+$("prepare-models").addEventListener("click", async () => {
+  $("error").hidden = true;
+  const epoch = ++audioEpoch;
+  try { await prepareModels(epoch); if (epoch === audioEpoch) status("Models cached · ready to start"); }
+  catch (error) { showError(error); status("Model setup failed"); }
+});
 $("check-microphone").addEventListener("click", checkMicrophone);
 $("stop").addEventListener("click", stopSession);
 $("interrupt").addEventListener("click", () => send({ type: "interrupt" }));
 $("source").addEventListener("change", updateControls);
 $("silence").addEventListener("input", () => { $("silence-value").textContent = `${$("silence").value} ms`; });
 $("download").addEventListener("click", () => {
-  const blob = new Blob([JSON.stringify({ mode: profile.mode, metrics: latestMetrics,
+  const blob = new Blob([JSON.stringify({ mode: profile.mode, models: profile.models, metrics: latestMetrics,
     trace: $("trace").textContent, note: "Playback ACK is a client rendering estimate including return network time." }, null, 2)],
     { type: "application/json" });
   const link = document.createElement("a"); link.href = URL.createObjectURL(blob);
@@ -353,18 +451,19 @@ try {
   const response = await fetch("/api/status");
   if (!response.ok) throw new Error("Could not load the server profile.");
   profile = await response.json();
-  for (const name of ["asr", "llm", "tts"]) {
-    const model = profile.models[name];
-    $(`${name}-model`).textContent = model.provider === "mock" ? "Mock · scripted fixture" : `${model.id || model.provider} · ${model.provider} · ${model.device}${name === "asr" ? " (worker setting)" : ""}`;
-  }
+  initialModels = profile.models;
+  showModels();
+  if (profile.interactive) await setupModelPicker();
   $("source").options[0].disabled = !profile.scenario_available;
-  $("source").value = profile.scenario_available ? "scenario" : "microphone";
+  $("source").value = profile.interactive ? "microphone" : profile.scenario_available ? "scenario" : "microphone";
   $("server-os").textContent = `Server: ${profile.host.os} ${profile.host.version} · ${profile.host.architecture}`;
   $("browser-os").textContent = `Browser: ${browserOS()}`;
-  $("platform-note").textContent = profile.host.issues.length ? profile.host.issues.join(" ")
-    : `Recommended CPU overlay: ${profile.host.recommended_overlay}. ASR device is configured in the external worker; model readiness is checked at session start.`;
+  $("platform-note").textContent = profile.interactive
+    ? `Choose CPU, CUDA or MLX separately for each model. Unavailable devices are disabled. ${modelOptions.note}`
+    : profile.host.issues.length ? profile.host.issues.join(" ")
+    : `Recommended device overlay: ${profile.host.recommended_overlay}. CUDA: ${profile.host.accelerators.cuda_available ? "available in server PyTorch" : "unavailable in server PyTorch"}. ASR device is configured in the external worker; model readiness is checked at session start.`;
   $("launch-command").textContent = profile.launch_command;
-  $("setup-guide").open = !profile.microphone_available || profile.host.issues.length > 0;
+  $("setup-guide").open = !profile.interactive && (!profile.microphone_available || profile.host.issues.length > 0);
   refreshMicrophones().catch(() => {});
   $("scenario").replaceChildren(...profile.scenarios.map((name) => {
     const option = document.createElement("option"); option.value = name;
@@ -373,9 +472,11 @@ try {
   $("scenario").value = "basic";
   $("silence").value = profile.silence_ms;
   $("silence-value").textContent = `${profile.silence_ms} ms`;
-  $("profile").textContent = profile.mode === "mock" ? "MOCK · SCRIPTED TEXT + TONES"
+  $("profile").textContent = profile.interactive ? "SELECT MODELS AND DEVICES" : profile.mode === "mock" ? "MOCK · SCRIPTED TEXT + TONES"
     : profile.mode === "mixed" ? "MIXED · SOME MOCK SPECIALISTS" : "CONFIGURED REAL SPECIALISTS";
-  $("mode-note").textContent = profile.mode === "mock"
+  $("mode-note").textContent = profile.interactive
+    ? "Live microphone uses your selected local models with no ASR API key or worker. Scripted scenarios use mock text and tones. Headphones help prevent speaker feedback."
+    : profile.mode === "mock"
     ? "Mock mode uses scripted ASR text and tone output. It tests streaming, cancellation and timing without downloading weights; it does not test speech recognition or voice quality."
     : profile.mode === "mixed"
       ? "This profile mixes real and mock specialists. Check the model labels before interpreting timings or speech output."

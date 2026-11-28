@@ -11,6 +11,7 @@ from core.utils.replay import load_scenario, replay_file, replay_scenario
 
 
 async def run(args):
+    interactive = args.ui and not args.config
     config = load_config(args.config or ["configs/mock.yaml"], args.set)
     if args.check_config:
         print(json.dumps(config.model_dump(mode="json"), indent=2))
@@ -18,7 +19,7 @@ async def run(args):
     if args.ui:
         from ui.server import serve
 
-        await serve(config)
+        await serve(config, interactive=interactive)
         return
     scenario = load_scenario(args.scenario) if args.scenario else None
     if not (args.mic or args.file or scenario):
