@@ -22,6 +22,7 @@ class RuleBasedOrchestrator:
         cfg = self.config.scheduler
         silence_ms = (now_ns - state.last_speech_ns) / 1e6
         meaningful = bool(state.user_text.strip()) and not is_acknowledgement(state.user_text)
+        fresh = bool(state.pending_user_text) and not is_acknowledgement(state.pending_user_text)
         semantic_ready = (
             self.config.models.asr.semantic_vad.enabled
             and len(state.semantic_vad) == 4
@@ -32,21 +33,40 @@ class RuleBasedOrchestrator:
         silence_needed = cfg.semantic_silence_ms if semantic_ready else cfg.silence_ms
         if re.search(r"(?:do not|don't) interrupt|let me finish", state.user_text.lower()):
             silence_needed = max(silence_needed, 1200)
-        can_speak = not state.user_active and silence_ms >= silence_needed
+        can_speak = (
+            not state.user_active and not state.waiting_for_asr and silence_ms >= silence_needed
+        )
         if state.paused:
             new_words = state.user_text[state.pause_text_length :]
-            if new_words.strip() and not is_acknowledgement(new_words):
+            if (
+                state.transcript_revision > state.pause_revision
+                and new_words.strip()
+                and not is_acknowledgement(new_words)
+            ):
                 return Decision(floor="YIELD", generation="REVISE")
             if not state.user_active and is_acknowledgement(new_words):
                 return Decision(floor="RESUME")
             if (now_ns - state.pause_ns) / 1e6 >= cfg.takeover_ms:
-                return Decision(floor="YIELD", generation="REVISE" if meaningful else "IDLE")
+                # Acoustic takeover is not a new transcript. Cancel and wait;
+                # regenerating here would answer the old question again.
+                return Decision(floor="YIELD")
             return Decision()
         if state.user_active and state.playing:
             return Decision(floor="PAUSE")
         updated = state.transcript_revision > state.draft_revision
         debounce = (now_ns - state.last_draft_ns) / 1e6 >= cfg.min_update_ms
-        if meaningful and updated and debounce and not state.synthesizing and not state.playing:
+        if state.waiting_for_asr:
+            return Decision()
+        if fresh and updated and (state.synthesizing or state.playing):
+            return Decision(floor="YIELD", generation="REVISE")
+        if (
+            meaningful
+            and fresh
+            and updated
+            and debounce
+            and not state.synthesizing
+            and not state.playing
+        ):
             if state.generating or state.draft:
                 if state.revisions < cfg.max_revisions or can_speak:
                     return Decision(generation="REVISE")

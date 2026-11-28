@@ -138,7 +138,9 @@ the model's trained precision intact, and copies generated PCM back to CPU for
 transport. Frozen/eval weights, mutable per-request caches and no-grad generation
 are preserved. The adapter forwards a producer stop event when the installed
 Pocket API supports it. Locked Pocket 1.1.1 lacks that API: cancelled PCM is
-rejected by the runtime, but backend synthesis may finish the current phrase.
+discarded while its bounded current phrase drains, before the non-thread-safe
+instance can synthesize another phrase. A timeout fails rather than reusing
+unfinished model state. ASR and LLM work continue independently during this drain.
 
 Pocket's upstream GPU path is experimental. It can help on some CPU-limited
 machines, but competing with ASR/LLM on a single GPU may worsen end-to-end latency.
@@ -426,6 +428,29 @@ restart the Python server and reload the browser to use the new receipt protocol
 On Stop, adapter workers are joined before session model/voice references are
 released. The server then collects finished-session objects and returns unused
 CUDA/MLX allocator blocks; driver/context memory may remain in the process.
+
+### Interruptions and corrected questions
+
+When speech interrupts an answer, queued playback pauses immediately. An acoustic
+takeover timeout cancels stale output and **waits for new recognized text**;
+it does not regenerate the previous query. Once ASR supplies the correction,
+the controller cancels any outdated response and drafts against the updated
+user message. This also applies if recognition arrives after a pause timeout or
+while synthesis is still starting. For example, after asking about India's
+capital, saying “Sorry, I mean England” should lead to a London answer.
+
+Interruption status is structured internal metadata with generation/sample IDs,
+not an assistant utterance. It is excluded from model prompts and spoken history;
+a streaming guard also removes reserved marker tokens split across LLM chunks.
+Late playback confirmations stay with the earlier response, before the newer
+user message. Only complete, confirmed played phrases become assistant dialogue.
+The timeline shows Output stopped / Waiting for the new utterance, and the ASR
+badge shows RECOGNIZING while waiting for the correction.
+
+Whisper remains phrase buffered: the new words arrive after the user's pause and
+decoding, not at acoustic onset. Misrecognized country names or speaker echo can
+still affect the answer. Inspect the transcript, and use headphones for overlap
+tests. The corrected runtime does not hide ASR errors or mute capture during output.
 
 Malformed frames, capture gaps, queue overload, absent playback acknowledgements,
 model failures and cross-origin browser WebSocket requests fail explicitly.

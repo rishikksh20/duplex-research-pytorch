@@ -6,7 +6,7 @@ from core.config import TTSConfig
 from core.interfaces import Capabilities
 from core.utils.platforms import validate_torch_device
 from core.utils.tensors import move_tensors
-from core.utils.workers import StreamWorker
+from core.utils.workers import StreamWorker, WorkerStopped
 
 
 def validate_pocket_device(torch, device: str):
@@ -63,6 +63,9 @@ class PocketTTS:
             "requested_device": self.config.device,
             "device": actual_device,
             "producer_cancellation": "stop" in self.stream_parameters,
+            "cancellation_teardown": "native_stop"
+            if "stop" in self.stream_parameters
+            else "drain_phrase",
             "cuda_experimental": self.config.device.startswith("cuda"),
         }
 
@@ -87,8 +90,14 @@ class PocketTTS:
                 try:
                     for chunk in chunks:
                         if stop.is_set():
-                            break
-                        publish(chunk.detach().float().cpu().numpy().reshape(-1))
+                            # Pinned Pocket has internal decoder/generation threads
+                            # and is not thread-safe. Finish/discard this bounded
+                            # phrase before the shared instance handles a new one.
+                            continue
+                        try:
+                            publish(chunk.detach().float().cpu().numpy().reshape(-1))
+                        except WorkerStopped:
+                            continue
                 finally:
                     chunks.close()
 

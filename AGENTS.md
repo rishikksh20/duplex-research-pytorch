@@ -31,6 +31,10 @@
   use an explicit interruption marker when word alignment is unavailable.
 - Keep draft/commit/played state separate, bounded queues and caches, and priority
   emergency stop. Never execute side effects while drafting.
+- Store interruptions as structured history metadata, never assistant dialogue.
+  Reserved runtime markers must not enter LLM prompts or TTS text. Acoustic
+  takeover without fresh ASR cancels/waits; it must not regenerate the old query.
+  Keep late played receipts ordered with their generation before newer user turns.
 - Return browser audio credits on validated worklet consumption, separately from
   delayed output confirmation. Consumption must never commit played history or
   complete a response; track output still awaiting confirmation and reject stale

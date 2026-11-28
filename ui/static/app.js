@@ -155,12 +155,14 @@ function updateMetrics(metrics) {
   $("download").disabled = !Object.keys(metrics).length;
 }
 function showHistory(history) {
-  const played = history.filter((entry) => entry.role === "assistant").map((entry) => entry.content);
+  const played = history.filter((entry) => entry.role === "assistant" && !entry.interrupted && entry.content).map((entry) => entry.content);
   if (played.length) text("played", played.join(" "));
 }
 function eventDetail(event) {
   if (event.kind === "asr") return event.event.text || event.event.kind;
   if (event.kind === "action") return `${event.floor} · ${event.generation} · ${event.emission}`;
+  if (event.kind === "interruption") return "Assistant output stopped";
+  if (event.kind === "awaiting_asr") return "Waiting for the new utterance";
   return event.text || event.reason || event.provider || event.error || `generation ${event.generation_id ?? "—"}`;
 }
 function appendEvent(event) {
@@ -198,7 +200,7 @@ function snapshot(message) {
   if (state.transcript) text("transcript", state.transcript);
   $("generation").textContent = `gen ${state.gen_id}`;
   $("queue").textContent = `${state.queued_ms} ms`;
-  $("asr-badge").textContent = running ? "STREAMING" : "WAITING";
+  $("asr-badge").textContent = running ? state.waiting_for_asr ? "RECOGNIZING" : "STREAMING" : "WAITING";
   $("llm-badge").textContent = state.generating ? "DRAFTING" : "IDLE";
   $("tts-badge").textContent = state.paused ? "PAUSED" : state.playing ? "PLAYING" : "IDLE";
   showHistory(state.history); updateMetrics(message.metrics);

@@ -22,6 +22,7 @@ def test_acoustic_pause_then_semantic_ack_resume_or_correction_yield():
     state.user_text = "hmm"
     assert policy.decide(state, now).floor == "RESUME"
     state.user_text = "wait actually I meant something else"
+    state.transcript_revision += 1
     assert policy.decide(state, now).floor == "YIELD"
 
 

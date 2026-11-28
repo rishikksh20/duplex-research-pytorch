@@ -1,6 +1,8 @@
 from collections import deque
 from dataclasses import dataclass, field
 
+from core.policy.context import conversation_messages
+
 
 @dataclass
 class Segment:
@@ -21,6 +23,7 @@ class State:
     transcript_revision: int = 0
     answered_revision: int = 0
     draft_revision: int = 0
+    draft_text_length: int = 0
     capture_sample: int = 0
     user_text: str = ""
     recorded_user_length: int = 0
@@ -31,6 +34,10 @@ class State:
     paused: bool = False
     pause_ns: int = 0
     pause_text_length: int = 0
+    pause_revision: int = 0
+    pause_capture_sample: int = 0
+    waiting_for_asr: bool = False
+    interrupted_reply: bool = False
     queued_samples: int = 0
     render_pending_samples: int = 0
     user_active: bool = False
@@ -53,20 +60,33 @@ class State:
     def playing(self):
         return self.queued_samples + self.render_pending_samples > 0 and not self.paused
 
+    @property
+    def pending_user_text(self):
+        return self.user_text[self.recorded_user_length :].strip()
+
+    def record_history(self, role, content, generation_id, **metadata):
+        """Keep late playback receipts with their response, before newer user input."""
+        record = {"role": role, "content": content, "generation_id": generation_id, **metadata}
+        entries = list(self.history)
+        if role == "assistant" and not metadata.get("interrupted"):
+            entries = [
+                entry
+                for entry in entries
+                if not (
+                    entry.get("interrupted")
+                    and entry.get("generation_id") == generation_id
+                    and entry.get("segment_id") == metadata.get("segment_id")
+                )
+            ]
+        index = next(
+            (i for i, entry in enumerate(entries) if entry.get("generation_id", 0) > generation_id),
+            len(entries),
+        )
+        entries.insert(index, record)
+        self.history.clear()
+        self.history.extend(entries[-self.history.maxlen :])
+
     def messages(self, system_prompt: str) -> list[dict[str, str]]:
-        history = [{"role": "system", "content": system_prompt}]
-        for message in self.history:
-            if history[-1]["role"] == message["role"]:
-                history[-1] = {
-                    "role": message["role"],
-                    "content": history[-1]["content"] + " " + message["content"],
-                }
-            else:
-                history.append(message.copy())
-        pending_user = self.user_text[self.recorded_user_length :].strip()
-        if pending_user:
-            if history[-1]["role"] == "user":
-                history[-1]["content"] += " " + pending_user
-            else:
-                history.append({"role": "user", "content": pending_user})
-        return history
+        return conversation_messages(
+            self.history, self.pending_user_text, system_prompt, self.interrupted_reply
+        )

@@ -35,7 +35,8 @@ async def test_continuous_capture_and_played_history(tmp_path):
         await engine.finish_input()
         await engine.wait_idle(4)
         assert models.asr.received_samples == 57600
-        assert list(engine.state.history)[-1] == {"role": "assistant", "content": "Four."}
+        assert engine.state.history[-1]["role"] == "assistant"
+        assert engine.state.history[-1]["content"] == "Four."
         assert engine.state.user_text == ""
     finally:
         await asyncio.wait_for(engine.close(), 2)
@@ -99,7 +100,9 @@ async def test_partial_playback_uses_interrupted_marker(tmp_path):
     engine.trace = Trace(engine.config)
     engine.state.segments[(0, 1)] = Segment(0, 1, "partly played phrase", played_samples=480)
     await engine._invalidate("yield")
-    assert list(engine.state.history) == [{"role": "assistant", "content": "[interrupted]"}]
+    assert engine.state.history[-1]["interrupted"]
+    assert engine.state.history[-1]["content"] == ""
+    assert "[interrupted]" not in str(engine.state.messages("Answer briefly."))
     engine.trace.close()
 
 
@@ -213,7 +216,8 @@ async def test_cancel_preserves_a_complete_render_in_flight(tmp_path):
     await engine._invalidate("yield")
     assert not engine.state.history
     await engine._reduce("played", packet)
-    assert list(engine.state.history) == [{"role": "assistant", "content": "actually rendered"}]
+    assert engine.state.history[-1]["content"] == "actually rendered"
+    assert engine.state.history[-1]["generation_id"] == 0
     engine.trace.close()
 
 

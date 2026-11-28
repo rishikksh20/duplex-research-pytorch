@@ -1,5 +1,6 @@
 import sys
 import threading
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -68,5 +69,36 @@ async def test_pocket_caches_can_be_mutated_by_backend_thread():
             chunks = [chunk async for chunk in adapter.stream("Hello.", gen_id)]
             np.testing.assert_array_equal(chunks[0], np.ones(4))
         assert adapter.voice["state"].item() == 0
+    finally:
+        await adapter.close()
+
+
+async def test_pocket_cancel_drains_old_backend_before_reusing_the_model():
+    torch = pytest.importorskip("torch")
+
+    class NonThreadSafeModel:
+        busy = False
+        completed = 0
+
+        def generate_audio_stream(self, voice, phrase):
+            assert not self.busy, "Previous backend generation is still running"
+            self.busy = True
+            for _ in range(4):
+                time.sleep(0.01)
+                yield torch.zeros(480)
+            self.busy = False
+            self.completed += 1
+
+    adapter = PocketTTS(TTSConfig())
+    model = adapter.model = NonThreadSafeModel()
+    adapter.voice = {}
+    try:
+        first = []
+        async for pcm in adapter.stream("Old answer.", 1):
+            first.append(pcm)
+            await adapter.cancel(1)
+        assert len(first) == 1 and model.completed == 1 and not model.busy
+        second = [pcm async for pcm in adapter.stream("Corrected answer.", 2)]
+        assert len(second) == 4 and model.completed == 2
     finally:
         await adapter.close()

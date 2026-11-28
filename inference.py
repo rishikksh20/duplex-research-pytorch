@@ -56,6 +56,8 @@ async def run(args):
             await engine.wait_idle(args.timeout)
         print(f"Trace: {engine.trace.path}")
         for message in engine.state.history:
+            if message.get("interrupted"):
+                continue
             print(f"{message['role']}: {message['content']}")
     finally:
         await engine.close()
