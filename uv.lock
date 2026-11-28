@@ -284,6 +284,9 @@ models = [
     { name = "torch" },
     { name = "transformers" },
 ]
+policy = [
+    { name = "torch" },
+]
 ui = [
     { name = "fastapi" },
     { name = "uvicorn" },
@@ -314,11 +317,12 @@ requires-dist = [
     { name = "soundfile", specifier = ">=0.13,<1" },
     { name = "soxr", specifier = ">=0.5,<2" },
     { name = "torch", marker = "extra == 'models'", specifier = ">=2.5,<3" },
+    { name = "torch", marker = "extra == 'policy'", specifier = ">=2.5,<3" },
     { name = "transformers", marker = "extra == 'models'", specifier = ">=5.24.1,<5.25" },
     { name = "uvicorn", marker = "extra == 'ui'", specifier = ">=0.34,<1" },
     { name = "websockets", specifier = ">=14,<16" },
 ]
-provides-extras = ["models", "audio", "ui", "mlx"]
+provides-extras = ["policy", "models", "audio", "ui", "mlx"]
 
 [package.metadata.requires-dev]
 dev = [

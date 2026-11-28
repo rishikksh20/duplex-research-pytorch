@@ -27,6 +27,7 @@ class State:
     capture_sample: int = 0
     last_speech_sample: int = 0
     asr_processed_sample: int = 0
+    asr_progress_ns: int = 0
     asr_pending_word: bool = False
     user_text: str = ""
     recorded_user_length: int = 0
@@ -49,10 +50,13 @@ class State:
     last_word_ns: int = 0
     last_draft_ns: int = 0
     last_ack_ns: int = 0
+    last_policy_action: tuple[int, ...] = (0, 0, 0, 0)
+    policy_semantics: dict = field(default_factory=dict)
     revisions: int = 0
     semantic_vad: tuple[float, ...] = ()
     semantic_vad_ns: int = 0
     fast_features: dict[str, float] = field(default_factory=dict)
+    fast_features_ns: int = 0
     vap_features: dict[str, float] = field(default_factory=dict)
     vap_ns: int = 0
     segments: dict[tuple[int, int], Segment] = field(default_factory=dict)

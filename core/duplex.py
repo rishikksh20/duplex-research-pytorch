@@ -15,8 +15,10 @@ from core.interfaces import ASREvent
 from core.playback import Packet, SimulatedPlayback
 from core.policy.actions import Decision
 from core.policy.features import feature_vector
+from core.policy.interface import PolicyController, create_policy
+from core.policy.observations import semantic_texts, text_key
 from core.policy.phrases import phrase_from_draft
-from core.policy.rules import RuleBasedOrchestrator, is_acknowledgement
+from core.policy.rules import is_acknowledgement
 from core.policy.text import SpeechTextFilter, spoken_text
 from core.registry import Specialists, build_specialists
 from core.state import Segment, State
@@ -34,7 +36,7 @@ class DuplexEngine:
         self.config = config
         self.models = specialists or build_specialists(config)
         self.state = State()
-        self.policy = RuleBasedOrchestrator(config)
+        self.policy = create_policy(config)
         self.inbox: asyncio.Queue = asyncio.Queue(config.runtime.queue_size)
         self.playback = playback or SimulatedPlayback(
             max(1, config.buffers.audio_max_ms // config.runtime.audio_ms), config.audio.wire_hz
@@ -92,6 +94,8 @@ class DuplexEngine:
         self.trace = Trace(self.config, self.observer)
         try:
             await asyncio.to_thread(self._initialize_rng)
+            if isinstance(self.policy, PolicyController):
+                await self.policy.start()
             # Load independently, sequentially to make resource failures attributable.
             for name, model in (
                 ("asr", self.models.asr),
@@ -135,6 +139,8 @@ class DuplexEngine:
             or self.config.models.asr.provider == "whisper"
             or self.config.models.tts.provider == "pocket"
             or self.config.models.acoustic.provider == "vap"
+            or self.config.policy.type == "gru"
+            or self.config.policy.semantic_dim
         ):
             import torch
 
@@ -200,12 +206,13 @@ class DuplexEngine:
             played[:take] = self.last_played_pcm[:take]
             self.last_played_pcm = self.last_played_pcm[take:]
             state.fast_features = self.models.acoustic.push(pcm, played)
+            state.fast_features_ns = time.monotonic_ns()
             active = bool(state.fast_features["user_active"])
             if active:
                 if not state.user_active:
                     state.speech_start_ns = observed_ns
                     self.trace.write("user_onset", capture_sample=sample)
-                    if (
+                    if not getattr(self.policy, "learned_control", False) and (
                         state.playing
                         or state.synthesizing
                         or (
@@ -277,6 +284,7 @@ class DuplexEngine:
                 if not state.asr_processed_sample <= processed <= state.capture_sample:
                     raise ValueError("Invalid ASR progress outside captured audio")
                 state.asr_processed_sample = processed
+                state.asr_progress_ns = event.observed_ns
                 state.asr_pending_word = bool(event.metadata["pending_word"])
             elif event.kind == "semantic_vad":
                 state.semantic_vad = event.probabilities
@@ -290,6 +298,16 @@ class DuplexEngine:
             if decision != Decision():
                 self.trace.write("action", generation_id=state.gen_id, **asdict(decision))
             await self._dispatch(decision, now)
+            state.last_policy_action = decision.indices()
+            if isinstance(self.policy, PolicyController):
+                self.trace.policy(self.policy.last_record, self.policy.schema)
+                if self.policy.failed and not getattr(self.policy, "reported_failure", False):
+                    self.trace.write(
+                        "policy_fallback", reason=self.policy.failed, fallback="heuristic"
+                    )
+                    self.policy.reported_failure = True
+                for request in self.policy.requests(state):
+                    self._spawn(self._semantic(*request), f"semantic-{request[0]}")
             if (
                 self.models.acoustic.model is not None
                 and not self.vap_pending
@@ -304,6 +322,13 @@ class DuplexEngine:
                 duration_ms=(time.monotonic_ns() - tick_start) / 1e6,
                 lag_ms=max(0, (tick_start - payload) / 1e6),
             )
+        elif kind == "policy_semantic":
+            self.policy.encoding.discard(payload["channel"])
+            texts = semantic_texts(state)
+            if payload["generation_id"] == state.gen_id and payload["key"] == text_key(
+                texts[payload["channel"]]
+            ):
+                state.policy_semantics[payload["channel"]] = payload
         elif kind == "draft":
             gen_id, text, receipt = payload
             if gen_id == state.gen_id:
@@ -553,6 +578,9 @@ class DuplexEngine:
             self.audio_space.clear()
             self.playback.pause()
             self.trace.write("pause", generation_id=self.state.gen_id)
+            if capture_sample is not None and isinstance(self.policy, PolicyController):
+                self.state.last_policy_action = (1, 0, 0, 0)
+                self.trace.write("policy_override", source="acoustic_onset", action="PAUSE")
 
     async def _invalidate(self, reason):
         old = self.state.gen_id
@@ -711,6 +739,12 @@ class DuplexEngine:
         result = await asyncio.to_thread(self.models.acoustic.infer, snapshot)
         await self.post("vap", (result, time.monotonic_ns()))
 
+    async def _semantic(self, channel, text, generation_id):
+        result = await self.policy.encode(channel, text, generation_id)
+        if result:
+            result["observed_ns"] = time.monotonic_ns()
+            await self.post("policy_semantic", result)
+
     def _maybe_complete(self):
         state = self.state
         if (
@@ -794,6 +828,8 @@ class DuplexEngine:
         await self.playback.close()
         for model in (self.models.asr, self.models.llm, self.models.tts):
             await model.close()
+        if isinstance(self.policy, PolicyController):
+            await self.policy.close()
         if self.trace:
             if "torch" in sys.modules:
                 import torch

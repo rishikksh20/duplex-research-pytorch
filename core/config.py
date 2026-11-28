@@ -149,10 +149,35 @@ class SchedulerConfig(Settings):
 
 
 class PolicyConfig(Settings):
-    type: Literal["heuristic"] = "heuristic"
+    type: Literal["heuristic", "gru"] = "heuristic"
     feature_version: Literal[2] = 2
-    checkpoint: None = None
+    checkpoint: Path | None = None
+    mode: Literal["control", "shadow"] = "control"
+    record: bool = False
+    device: TorchDevice = "cpu"
+    semantic_checkpoint: Path | None = None
+    semantic_model_id: str | None = None
+    semantic_revision: str | None = None
+    semantic_dim: int = Field(default=0, ge=0, le=512)
     fail_safe: Literal["heuristic"] = "heuristic"
+
+    @model_validator(mode="after")
+    def policy_assets(self) -> Self:
+        if self.type == "gru" and self.checkpoint is None:
+            raise ValueError("GRU policy requires an explicit checkpoint directory")
+        if self.type == "heuristic" and (self.checkpoint or self.mode == "shadow"):
+            raise ValueError("Checkpoint/shadow mode requires policy.type=gru")
+        if self.semantic_dim and not (
+            self.semantic_checkpoint
+            and self.semantic_model_id
+            and self.semantic_revision
+            and len(self.semantic_revision) == 40
+            and all(c in "0123456789abcdef" for c in self.semantic_revision)
+        ):
+            raise ValueError("Semantic features require a pinned local encoder and model identity")
+        if self.semantic_checkpoint and not self.semantic_dim:
+            raise ValueError("Set semantic_dim for the selected semantic encoder")
+        return self
 
 
 class TransportConfig(Settings):
@@ -188,6 +213,10 @@ class Config(Settings):
 
     @model_validator(mode="after")
     def compatible(self) -> Self:
+        if (
+            self.policy.record or self.policy.type == "gru" or self.policy.semantic_dim
+        ) and self.runtime.policy_ms != 80:
+            raise ValueError("Stage 2 policy observations require 80 ms decision ticks")
         if self.runtime.policy_ms % self.runtime.audio_ms:
             raise ValueError("policy_ms must be a multiple of audio_ms")
         if 80 % self.runtime.audio_ms or self.audio.wire_hz * self.runtime.audio_ms % 1000:

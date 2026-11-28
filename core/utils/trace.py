@@ -28,6 +28,7 @@ class Trace:
         self.feature_times: list = []
         self.chunk_index = 0
         self.closed = False
+        self.policy_file = None
         resolved = config.model_dump(mode="json")
         (self.path / "config.json").write_text(json.dumps(resolved, indent=2))
         packages = {}
@@ -81,6 +82,15 @@ class Trace:
         if len(self.features) >= self.chunk_size:
             self.flush_features()
 
+    def policy(self, record, schema):
+        if self.policy_file is None:
+            self.policy_file = (self.path / "policy-records.jsonl").open("w")
+            (self.path / "policy-schema.json").write_text(
+                json.dumps({**schema.describe(), "hash": schema.hash}, indent=2)
+            )
+        self.policy_file.write(json.dumps(record, default=lambda value: value.tolist()) + "\n")
+        self.policy_file.flush()
+
     def flush_features(self):
         if self.features:
             np.savez_compressed(
@@ -98,4 +108,6 @@ class Trace:
             self.write("resources", peak_rss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
             self.flush_features()
             self.file.close()
+            if self.policy_file:
+                self.policy_file.close()
             self.closed = True

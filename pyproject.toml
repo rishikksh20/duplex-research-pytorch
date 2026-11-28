@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "duplex-training-playground"
 version = "0.1.0"
-description = "Stage 1 adaptive delayed-stream duplex runtime"
+description = "Adaptive delayed-stream duplex runtime and Stage 2 controller learning"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
 dependencies = [
@@ -15,6 +15,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+policy = ["torch>=2.5,<3"]
 models = ["torch>=2.5,<3", "transformers>=5.24.1,<5.25", "accelerate>=1.5,<2", "pocket-tts>=1,<2"]
 audio = ["sounddevice>=0.5,<1"]
 ui = ["fastapi>=0.115,<1", "uvicorn>=0.34,<1"]
