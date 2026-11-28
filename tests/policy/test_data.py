@@ -126,11 +126,23 @@ async def test_two_channel_preprocessing_keeps_arrival_times_and_no_internal_lab
         "conversation_id": "test",
         "events": [],
     }
-    asr = MockASR([{"at_sample": 3840, "text": "Hello"}])
+
+    class DelayedASR(MockASR):
+        async def start(self):
+            await asyncio.sleep(0.12)
+
+        async def push(self, pcm, sample):
+            pushes.append(time.monotonic())
+            await super().push(pcm, sample)
+
+    pushes = []
+    asr = DelayedASR([{"at_sample": 3840, "text": "Hello"}])
     started = time.monotonic()
     schema, record = await asyncio.wait_for(collect_dialogue(source, Config(), tmp_path, asr), 3)
     assert time.monotonic() - started >= 0.24
     assert asr.received_samples == 7680
+    assert pushes[-1] - pushes[0] >= 0.28
+    assert record["model_load_seconds"] >= 0.1
     with np.load(tmp_path / record["feature_file"], allow_pickle=False) as data:
         assert not data["head_valid"].any()
         assert (data["target"] == -1).all()

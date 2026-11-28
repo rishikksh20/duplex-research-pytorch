@@ -52,6 +52,10 @@ async def collect_dialogue(source, config, directory, asr=None):
             "Prealign separate tracks; nonzero offsets/drift are not silently corrected"
         )
     schema, state = policy_schema(config), State()
+    if config.models.asr.provider in {"whisper", "nemotron"} or config.policy.semantic_dim:
+        import torch
+
+        torch.set_num_threads(config.runtime.cpu_threads)
     asr = asr or build_specialists(config).asr
     acoustic = AcousticEncoder(config.models.acoustic)
     await asyncio.to_thread(acoustic.load)
@@ -100,11 +104,15 @@ async def collect_dialogue(source, config, directory, asr=None):
 
     receive = None
     padding = 0
-    start = asyncio.get_running_loop().time()
+    load_start = asyncio.get_running_loop().time()
+    start = load_start
     try:
         await asr.start()
         await controller.start()
         receive = asyncio.create_task(reader())
+        # Weight loading is not elapsed microphone time. Start pacing only once
+        # consumers are ready, so initial audio is never fed in a catch-up burst.
+        start = asyncio.get_running_loop().time()
         user_channel = source.get("user_channel", 0)
         if user_channel not in (0, 1):
             raise ValueError("user_channel must be 0 or 1")
@@ -253,6 +261,7 @@ async def collect_dialogue(source, config, directory, asr=None):
         annotations_sha256=await asyncio.to_thread(sha256, annotation_path),
         audio_sha256=await asyncio.to_thread(sha256, source["audio"]),
         processing_seconds=asyncio.get_running_loop().time() - start,
+        model_load_seconds=start - load_start,
         captured_seconds=sample / 24000,
         asr_runtime=getattr(asr, "runtime_details", {}),
     )

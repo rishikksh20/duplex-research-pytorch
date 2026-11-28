@@ -26,6 +26,13 @@
   as repository-root entrypoints. Use `configs/`, `data/`, and `benchmarks/` for
   their respective artifacts. Stage 1 has no model or policy training.
 - Use Python 3.12 and uv. Maintain `pyproject.toml` and `uv.lock` together.
+- Stage 2 controller code stays in `core/policy`, training/data helpers in
+  `script/policy`. Rules remain the default. Keep synthetic algorithm smoke
+  results distinct from licensed/consented conversation validation.
+- Keep one conditional-mask implementation for collection and training. Record
+  no-ops, forced acoustic interventions and missing features explicitly. WL uses
+  still-speaking paths; RL regenerates action-dependent runtime state and samples
+  only training-split scenarios. Never refit normalization on validation/test.
 
 ## Runtime contracts
 

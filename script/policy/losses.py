@@ -10,7 +10,15 @@ def sft_loss(result, targets, head_valid, step_valid, class_weights=None):
         for head, values in enumerate(class_weights):
             take = valid[..., head]
             weights[..., head][take] = values.to(targets.device)[targets[..., head][take]]
-    return -(result["head_logp"] * weights * valid).sum() / valid.sum().clamp_min(1)
+    parts = []
+    for head in range(4):
+        take = valid[..., head]
+        if take.any():
+            parts.append(
+                -(result["head_logp"][..., head][take] * weights[..., head][take]).sum()
+                / weights[..., head][take].sum().clamp_min(1e-8)
+            )
+    return sum(parts) if parts else result["head_logp"].sum() * 0
 
 
 def window_likelihood(floor_logits, floor_masks, events, step_valid, latency_weight=0):
@@ -29,14 +37,17 @@ def window_likelihood(floor_logits, floor_masks, events, step_valid, latency_wei
                 raise ValueError("Positive event has no legal hazard")
             survive = torch.logsumexp(lp[batch, start:end][:, other], -1)
             log_survive = survive.sum()
-            hit = -torch.expm1(log_survive)
-            loss = -torch.log(hit.clamp_min(1e-12)) if event["want_event"] else -log_survive
+            before = torch.cat((survive.new_zeros(1), survive.cumsum(0)[:-1]))
+            enabled = floor_masks[batch, start:end][:, indices].any(-1)
+            event_lp = torch.logsumexp(lp[batch, start:end][enabled][:, indices], -1)
+            first_hit_lp = before[enabled] + event_lp
+            # Log-sum first-hit paths stays differentiable even when 1-survival
+            # rounds to zero for an extremely unlikely positive event.
+            loss = -torch.logsumexp(first_hit_lp, 0) if event["want_event"] else -log_survive
             if event["want_event"] and latency_weight:
-                before = torch.cat((survive.new_zeros(1), survive.cumsum(0)[:-1]))
-                event_lp = torch.logsumexp(lp[batch, start:end][:, indices], -1)
-                first_hit = (before + event_lp).exp()
+                first_hit = first_hit_lp.softmax(0)
                 position = torch.linspace(0, 1, end - start, device=lp.device, dtype=lp.dtype)
-                loss = loss + latency_weight * (position * first_hit).sum() / hit.clamp_min(1e-12)
+                loss = loss + latency_weight * (position[enabled] * first_hit).sum()
             losses.append(loss)
             confidence.append(float(event.get("confidence", 1)))
     if not losses:

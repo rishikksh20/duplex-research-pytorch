@@ -876,3 +876,133 @@ warning remains. Checkpoints, generated audio and run outputs stay ignored.
 References: [NVIDIA model card](https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b),
 [Liquid model card](https://huggingface.co/LiquidAI/LFM3-1.7B),
 [Kyutai model card](https://huggingface.co/kyutai/stt-1b-en_fr).
+
+## 2026-11-28 18:41 Asia/Colombo — Stage 2 causal controller and learning package
+
+### Rationale and scope
+
+Implemented the approved Stage 2 plan as additive policy/training modules with
+focused hooks into the existing reducer. The working rule controller remains
+the default. ASR/LLM/TTS adapters, browser transport and playback code were not
+rewritten. Stage 2 code and synthetic feasibility checks are distinct from
+acceptance on licensed conversations or real users; the guide's acceptance boxes
+are not marked passed on synthetic evidence.
+
+### Policy and runtime changes
+
+- Added a common four-head action vocabulary, conditional masks and shared
+  categorical probability calculation for collection/training. Every Boolean
+  action context has a legal no-op; forced heads contribute zero log probability.
+  Masks account for earlier-head effects, pending synthesis before its first PCM,
+  stale revisions, ASR readiness and conflicting answer/ACK emission.
+- Added a small causal PyTorch GRU and strict, checksummed checkpoint artifacts.
+  Feature names/hash, action vocabulary/hash, architecture, encoder identity,
+  train-only normalization, dataset split hash, settings and seeds are saved.
+  Old/incompatible artifacts fail startup. Optimizer/RNG snapshots are saved;
+  full experiment resume remains Stage 3 work.
+- Added opt-in recording, shadow evaluation and learned control behind the
+  existing `decide(...) -> Decision` facade and dispatcher. In shadow mode the
+  GRU only proposes decisions. In explicit control mode its floor head owns
+  onset pausing; automatic rule pauses otherwise remain intact and are logged
+  as overrides. Inference failure records a fallback to rules for the session.
+  Emergency stop, generation rejection, capture, buffer limits and played-history
+  contracts stay outside learned timing decisions.
+- Kept the Stage 1 25-field telemetry intact and added a separate, hashed policy
+  schema: **55 fields** for the telemetry baseline, presence bits, availability
+  timestamps, capture indices and action context. Added actual fast-acoustic and
+  ASR-progress availability times. Missing provider features stay neutral/invalid.
+- Added optional frozen native HF semantic features for partial user text,
+  current draft and confirmed played text. Jobs are generation/text-key tagged;
+  stale results are rejected. The worker and 64-entry embedding cache are bounded
+  and joined before release. A pinned encoder preparation helper reuses HF files.
+  Full-width MiniLM mean-pooled features were checked; reduced-prefix dimensions
+  remain an explicit, unvalidated compression option.
+
+### Data and learning changes
+
+- Added separate helpers under `script/policy/`, root `train.py` dispatch, one
+  strict training configuration and a controller-only `policy` uv extra.
+  `pyproject.toml` and `uv.lock` were updated together; the lock still resolves
+  97 packages without changing their versions.
+- Added manifests and NPZ episodes with checksums, annotation provenance,
+  conversation/speaker/voice/scenario grouping, deterministic connected splits,
+  contiguous windows, burn-in and padding masks. Full-Duplex-Bench is test-only.
+  Unknown labels are excluded rather than interpreted as no-op supervision.
+- Added export of actual policy traces and real-time aligned stereo preprocessing
+  through the selected ASR backend. Human tracks provide floor/ACK targets;
+  draft, pending-audio and compute slots are marked unavailable. Transcripts and
+  future annotations cannot enter earlier observations. Original annotations are
+  preserved separately. Nonzero offset/drift requires explicit prealignment.
+  Weight loading finishes before the capture clock starts, preventing an initial
+  catch-up burst; processing duration and EOF padding are separately recorded.
+- Added SFT with capped class weights and a sum of per-head losses so sparse ACK
+  labels retain their weight. WL uses causal still-speaking paths, aggregates
+  pause/yield for stop windows, supports optional latency shaping and computes
+  first-hit likelihood in log space. Extremely unlikely events and temporarily
+  illegal hazards retain finite, useful gradients.
+- Added recurrent trajectory GRPO with a fixed behavior policy per group,
+  matching exogenous scenario/latency seeds, stored old joint probabilities,
+  exact legal categorical reference KL, repeated full-trajectory updates and
+  per-trajectory normalization. Groups come only from training-split scenarios.
+  Equal rewards yield zero group advantage; WL auxiliary gradients remain.
+- Added optional PPO/GAE with terminal/truncation handling, and held-out confusion,
+  calibration, event-window and matched synthetic rollout reports. The simulator
+  regenerates draft/queue/context state after actions. It does not model
+  counterfactual human reactions, echo or tool side effects.
+- Added [Stage 2 usage](stage2-usage.md), updated README and repository guidance.
+  Checkpoints, generated speech, source data and reports stay in ignored paths.
+
+### Checks and evidence
+
+| Check | Result |
+|---|---|
+| `uv run ruff check .` / `uv run ruff format --check .` | Passed; 102 Python files |
+| `uv lock --check --offline` | Passed; 97 packages |
+| `uv run pytest` / `uv run --extra ui pytest` | **140 passed** in each run |
+| Browser audio tests | **9 passed** |
+| New policy regressions | 29 tests cover legal no-ops, conditional/joint probability parity, causal/streaming GRU output, schemas/checksums, missing/future/stale features, burn-in/padding, split leakage, human-channel import, WL hazards/gradients, forced heads, zero-variance groups, terminal/truncated GAE, repeated updates, reference freezing, shadow isolation and sparse-head loss weighting |
+| Original mock inference | Correct response; `runs/20261128-183658-9a12fb92` |
+| Original four Stage 1 benchmark scenarios | Zero capture gaps, overloads or faults; `runs/stage2-stage1-regression.json` |
+| SFT/WL checkpoint engine integration | Eight bounded replays across the original four scenarios; no capture gaps, overloads or runtime faults; `runs/stage2/engine-replay-report.json` |
+| Learning smoke runs | SFT, SFT+WL, GRPO and PPO complete; CPU repeatability and repeated-update/reference tests pass |
+
+The frozen native encoder check used
+`sentence-transformers/all-MiniLM-L6-v2` at revision
+`1110a243fdf4706b3f48f1d95db1a4f5529b4d41`, full width 384. The mock-specialist
+runtime produced **1,207-field** observations, with available user embeddings on
+11 of 40 ticks, no future availability and successful worker/model release.
+Trace: `runs/20261128-182717-c3bde486`. This tests the real encoder integration,
+not real ASR/LLM/TTS speech quality.
+
+The stereo importer also processed **6 seconds / 75 ticks** of generated speech
+with real Nemotron CUDA BF16. It recognized both India and England, retained real
+arrival timing, and left unobservable queue/draft supervision invalid. Final
+processing time was about **6.31 seconds**, excluding model load, including EOF
+drain. Reports are under `runs/stage2/preprocess/`. Generated input is not a
+licensed human conversation or a physical microphone acceptance test.
+
+The real browser shadow test used **Nemotron CUDA → LFM3 CUDA → Pocket CPU** and
+the experimental CPU GRU. It committed the India answer and then `London` after
+the correction, without page errors or spoken internal markers. All **97 policy
+ticks** recorded GRU proposals while rules controlled audio. Tick computation
+p50/p95 was **2.50/6.34 ms** on this host. Capture continued for **85 packets during
+playback**, with zero capture gaps, overloads or runtime faults; within-phrase
+browser-frame playback gaps had p50/p95 **0 ms**. Stop ended capture tracks and
+released the session. Trace: `runs/20261128-182814-bbc655f5`; reports are under
+`runs/stage2/`. The temporary port 8781 server was shut down.
+
+### Limitations and benchmark result
+
+The small experimental SFT+WL checkpoint did **not** beat the rule baseline.
+On the held-out synthetic windows it missed both positive interruption windows
+while rejecting four negative windows. Matched synthetic mean reward was about
+**-0.4875 for the GRU vs 0.5125 for the masked heuristic**. These are simulator
+results, not real-dialogue measurements. The checkpoint stays experimental;
+rules remain the default and shadow mode is the documented first step.
+
+No licensed/consented corpus was supplied or downloaded. Real-dialogue SFT/WL
+calibration, semantic-policy quality, physical microphone/echo behavior, Mac
+hardware and Stage 3 interactive training/promotion remain unvalidated. The
+synthetic RL path explicitly rejects semantic checkpoints rather than inventing
+semantic observations. Existing Starlette/httpx, native RNN compaction and LFM3
+reference-kernel warnings remain. No speech specialist was trained or changed.

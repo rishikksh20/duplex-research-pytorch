@@ -1,12 +1,14 @@
-# Adaptive Delayed-Stream Duplex — Stage 1
+# Adaptive Delayed-Stream Duplex
 
 ADSD coordinates frozen ASR, acoustic, language, and speech models through a
-deterministic streaming controller. This implementation covers **Stage 1 only**:
+deterministic streaming controller. The Stage 1 runtime provides
 continuous capture, speculative drafting, delayed phrase commitment, cancellable
 playback, causal telemetry, and a reproducible project foundation.
 
-Model training starts in Stage 2. `train.py` is a reserved entrypoint that explains
-this boundary and exits without training.
+Stage 2 adds opt-in GRU controller learning: causal datasets, conditional action
+masks, supervised learning, Window Likelihood, synthetic GRPO/RLVR and optional
+PPO. The browser demo continues to use rules by default. Speech specialists stay
+frozen. See [Stage 2 usage](docs/stage2-usage.md) for training and shadow mode.
 
 ## Quick start
 
@@ -103,7 +105,7 @@ assets/                ignored local assets and manifests
 tests/                 configuration, protocol, timing, cancellation invariants
 docs/                  design guides and dated implementation log
 inference.py           main inference entrypoint
-train.py               reserved main training entrypoint
+train.py               Stage 2 controller training entrypoint
 AGENTS.md              development conventions and invariants
 pyproject.toml         uv package and optional model/audio dependencies
 uv.lock                resolved dependency lock
@@ -308,7 +310,8 @@ interchangeable. Until then, the explicit energy/VAD baseline remains usable.
 Each `runs/<timestamp-id>/` contains `config.json`, `environment.json`, JSONL events,
 a named/hash-versioned feature schema, compressed feature chunks, and an asset
 manifest when supplied. Features are raw Stage 1 telemetry with availability
-flags; Stage 2 semantic embeddings/normalization have not been trained. Audio is
+flags. Stage 2 records a separate hashed schema and optional frozen text embeddings;
+normalization is fit on the training split only. Audio is
 not retained by inference. Traces contain text, so keep them private as appropriate.
 
 ```bash
@@ -320,7 +323,7 @@ The summary reports capture continuity, p50/p95 timings, starvation/fault counts
 and process peak RSS. GPU allocation is recorded when a real HF CUDA backend runs.
 The supplied scenario suite covers ordinary response, hesitation, acknowledgement,
 and correction. Tests additionally inject cancellation, stale output, queue
-overload, and reconnect conditions. Full-Duplex-Bench, learned policies, training,
+overload, and reconnect conditions. Full-Duplex-Bench, real-dialogue policy training,
 and deployment promotion gates are later-stage work.
 
 ## Status and sources

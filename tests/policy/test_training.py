@@ -75,6 +75,9 @@ def test_recurrent_rl_repeated_updates_and_frozen_reference_smoke(checkpoints, o
     metrics = json.loads((root / objective / "metrics.json").read_text())
     assert np.isfinite(metrics[-1]["train_loss"])
     assert metrics[-1]["environment"] == "synthetic_abstract_runtime"
+    train = PolicyDataset(checkpoints[1], "train")
+    assert metrics[-1]["source_conversation"] in {r["conversation_id"] for r in train.records}
+    assert metrics[-1]["scenario"]["family"] in {r["scenario_family"] for r in train.records}
 
 
 async def test_shadow_checkpoint_preserves_rules_and_hidden_state_is_session_owned(checkpoints):

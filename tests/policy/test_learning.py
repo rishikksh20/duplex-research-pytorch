@@ -120,3 +120,36 @@ def test_sft_does_not_read_unknown_or_padded_targets():
     )
     assert loss.item() == 0
     loss.backward()
+
+
+def test_unlikely_positive_window_retains_a_finite_nonzero_gradient():
+    logits = torch.tensor([[[0.0, -1000.0, -1000.0, -1000.0]] * 2], requires_grad=True)
+    masks = torch.tensor([[[True, False, True, False]] * 2])
+    events = [[{"start_tick": 0, "end_tick": 2, "objective": "yield", "want_event": True}]]
+    loss = window_likelihood(logits, masks, events, torch.ones(1, 2, dtype=torch.bool))
+    assert loss.item() == pytest.approx(1000 - math.log(2))
+    loss.backward()
+    assert logits.grad[0, 0, 2].item() < -0.4
+
+
+def test_window_with_a_temporarily_illegal_hazard_has_no_nan_gradient():
+    logits = torch.zeros(1, 2, 4, requires_grad=True)
+    masks = torch.tensor([[[True, False, False, False], [True, False, True, False]]])
+    events = [[{"start_tick": 0, "end_tick": 2, "objective": "yield", "want_event": True}]]
+    loss = window_likelihood(logits, masks, events, torch.ones(1, 2, dtype=torch.bool))
+    assert loss.item() == pytest.approx(math.log(2))
+    loss.backward()
+    assert torch.isfinite(logits.grad).all() and torch.all(logits.grad[0, 0] == 0)
+
+
+def test_sft_sums_head_means_without_diluting_sparse_ack_labels():
+    logp = torch.tensor([[[-2.0, -3.0, -1.0, -4.0], [-2.0, -3.0, -1.0, -4.0]]], requires_grad=True)
+    active = torch.ones_like(logp, dtype=torch.bool)
+    valid = torch.tensor([[[True, True, True, True], [True, False, False, False]]])
+    loss = sft_loss(
+        {"head_logp": logp, "active": active},
+        torch.zeros_like(logp, dtype=torch.long),
+        valid,
+        torch.ones(1, 2, dtype=torch.bool),
+    )
+    assert loss.item() == pytest.approx(10)

@@ -9,6 +9,13 @@ from core.policy.actions import VOCABULARY
 class DuplexPolicy(nn.Module):
     def __init__(self, input_dim, hidden_size=256, layers=2, value_head=False):
         super().__init__()
+        if (
+            not 1 <= input_dim <= 4096
+            or not 4 <= hidden_size <= 1024
+            or not 1 <= layers <= 4
+            or not isinstance(value_head, bool)
+        ):
+            raise ValueError("Invalid bounded controller architecture")
         self.architecture = {
             "input_dim": input_dim,
             "hidden_size": hidden_size,
