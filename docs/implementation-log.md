@@ -1006,3 +1006,33 @@ hardware and Stage 3 interactive training/promotion remain unvalidated. The
 synthetic RL path explicitly rejects semantic checkpoints rather than inventing
 semantic observations. Existing Starlette/httpx, native RNN compaction and LFM3
 reference-kernel warnings remain. No speech specialist was trained or changed.
+
+## 2026-11-29 18:54 Asia/Colombo — Training guide: objectives, datasets and code references
+
+**Rationale:** document how the implemented policy is trained, including the
+architecture, objective equations, dataset roles and exact source locations,
+without presenting roadmap datasets or synthetic experiments as established
+real-dialogue results.
+
+**Changes:** added [training.md](training.md) and linked it from the documentation
+index and Stage 2 usage guide. The guide follows data preparation → SFT → SFT+WL
+→ GRPO or optional PPO, explains conditional action probabilities, WL survival
+likelihood, group advantages, clipped actor/value losses, reference KL, GAE and
+the simulator's actual reward formula. It includes commands, checkpoint and
+evaluation behavior, and a file/symbol map for the architecture and loss code.
+Dataset names distinguish the implemented synthetic/runtime sources from Fisher,
+Switchboard and CANDOR candidate inputs and evaluation-only Full-Duplex-Bench;
+external dataset descriptions link to primary sources.
+
+**Checks:** `uv run ruff check .` passed;
+`uv run ruff format --check .` passed (103 files);
+`uv run pytest` passed (140 tests, one existing Starlette/httpx deprecation
+warning). All 57 local links across the new guide and its two updated entry
+pages resolve; code/math fences are balanced, the documented baseline feature
+dimension matches `ObservationSchema`, and `git diff --check` passed.
+
+**Limitations:** documentation only. No model, runtime, optimizer, configuration
+or dependency code changed; no corpus was downloaded and no new training or
+hardware acceptance experiment was performed. The guide explicitly describes
+synthetic-only RL collection, terminal-only PPO rewards, absent corpus-specific
+download adapters and the experimental checkpoint's limits.

@@ -7,5 +7,6 @@ Start with Stage 1 and use story acceptance criteria as merge gates. `local-kyut
 - [Stage 1: Stage 01 Specialist Models and Runtime](Stage_01_Specialist_Models_and_Runtime.md)
 - [Stage 2: Stage 02 Duplex Policy and Learning](Stage_02_Duplex_Policy_and_Learning.md)
 - [Stage 2 implementation, commands and limitations](stage2-usage.md)
+- [Training: architecture, datasets, losses and code references](training.md)
 - [Stage 3: Stage 03 RL Training Benchmark Deployment](Stage_03_RL_Training_Benchmark_Deployment.md)
 - [Stage 4: Stage 04 Advanced Strategies](Stage_04_Advanced_Strategies.md)

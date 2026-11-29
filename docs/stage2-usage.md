@@ -1,5 +1,8 @@
 # Stage 2 controller learning
 
+See [the training guide](training.md) for the architecture, named datasets,
+stage-wise loss equations, reward terms and source-code map.
+
 The existing demo uses rules by default. The optional learned controller produces
 the same four-head `Decision` and uses the existing dispatcher, specialist workers
 and playback boundary. ASR, LLM, TTS and the optional semantic encoder stay frozen.
