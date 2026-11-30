@@ -4,6 +4,7 @@ import asyncio
 
 from core.config import LLMConfig
 from core.interfaces import Capabilities
+from core.policy.context import fit_conversation
 from core.utils.platforms import validate_mlx
 from core.utils.workers import StreamWorker
 
@@ -37,15 +38,20 @@ class MLXLLM:
             from mlx_lm import stream_generate
             from mlx_lm.sample_utils import make_sampler
 
-            tokens = self.tokenizer.apply_chat_template(
-                messages,
-                tokenize=True,
-                add_generation_prompt=True,
-                enable_thinking=self.config.enable_thinking,
-            )
             budget = min(max_tokens, self.config.max_new_tokens)
-            if len(tokens) + budget > self.config.context:
-                raise ValueError("Context budget exceeded; shorten history")
+            tokens, report = fit_conversation(
+                messages,
+                lambda turns: self.tokenizer.apply_chat_template(
+                    turns,
+                    tokenize=True,
+                    add_generation_prompt=True,
+                    enable_thinking=self.config.enable_thinking,
+                ),
+                len,
+                self.config.context,
+                budget,
+            )
+            publish({"generation_id": gen_id, **report})
             chunks = stream_generate(
                 self.model,
                 self.tokenizer,
@@ -63,7 +69,10 @@ class MLXLLM:
                 chunks.close()
 
         async for text in self.worker.stream(gen_id, produce):
-            yield text
+            if isinstance(text, dict):
+                self.context_report = text
+            else:
+                yield text
 
     async def cancel(self, gen_id):
         self.worker.cancel(gen_id)

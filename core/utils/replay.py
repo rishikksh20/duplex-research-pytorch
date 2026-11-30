@@ -28,6 +28,7 @@ async def replay_scenario(engine, scenario):
     count = round(rate * frame_ms / 1000)
     loop = asyncio.get_running_loop()
     start = loop.time()
+    offset = engine.state.capture_sample
     for sample in range(0, round(scenario["duration_ms"] * rate / 1000), count):
         at_ms = sample / rate * 1000
         active = any(begin <= at_ms < end for begin, end in scenario["speech_spans_ms"])
@@ -35,7 +36,7 @@ async def replay_scenario(engine, scenario):
         if active:
             t = np.arange(sample, sample + count) / rate
             pcm = (0.1 * np.sin(2 * np.pi * 180 * t)).astype(np.float32)
-        await engine.push_audio(pcm, sample)
+        await engine.push_audio(pcm, offset + sample)
         await asyncio.sleep(max(0, start + (sample + count) / rate - loop.time()))
 
 

@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="1090" viewBox="0 0 1400 1090" role="img" aria-labelledby="title">
+<title id="title">Full-duplex cascade and its rule coordination path</title>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#afbed2"/></marker></defs>
+<rect width="1400" height="1090" rx="20" fill="#101827"/>
+<g font-family="DejaVu Sans,Arial,sans-serif">
+<text x="36" y="42" font-size="18" fill="#6cddbb" font-weight="700">FULL DUPLEX / FROZEN SPECIALISTS + RULES</text>
+<text x="36" y="87" font-size="33" fill="#edf3fb" font-weight="700">Continuous input, private preparation, controlled speech</text>
+<text x="36" y="124" font-size="20" fill="#afbed2">Content flows forward; observations and rules control its timing.</text>
+<rect x="36" y="172" width="1328" height="130" rx="16" fill="#19263a" stroke="#405570" stroke-width="2"/>
+<text x="56" y="206" font-size="23" fill="#6cddbb" font-weight="700">Always-on audio input</text>
+<text x="56" y="241" font-size="18" fill="#edf3fb">Capture continues during response preparation, speech output, and interruption.</text>
+<text x="56" y="269" font-size="18" fill="#edf3fb">Persistent resampling and overlapping feature windows preserve a continuous stream.</text>
+<rect x="36" y="370" width="385" height="176" rx="16" fill="#19263a" stroke="#405570" stroke-width="2"/>
+<text x="56" y="404" font-size="23" fill="#83b9ff" font-weight="700">Nemotron / recognition</text>
+<text x="56" y="439" font-size="18" fill="#edf3fb">Incremental complete words</text>
+<text x="56" y="467" font-size="18" fill="#edf3fb">Observed processing progress</text>
+<text x="56" y="495" font-size="18" fill="#edf3fb">Cached encoder + recurrent decoder</text>
+<text x="56" y="523" font-size="18" fill="#edf3fb">No semantic VAD or word alignment</text>
+<rect x="503" y="370" width="385" height="176" rx="16" fill="#19263a" stroke="#405570" stroke-width="2"/>
+<text x="523" y="404" font-size="23" fill="#ffd084" font-weight="700">Conversation coordinator</text>
+<text x="523" y="439" font-size="18" fill="#edf3fb">Transcript + draft + output state</text>
+<text x="523" y="467" font-size="18" fill="#edf3fb">Rules decide when to act</text>
+<text x="523" y="495" font-size="18" fill="#edf3fb">Separate drafting from emission</text>
+<text x="523" y="523" font-size="18" fill="#edf3fb">One owner of conversation state</text>
+<rect x="970" y="370" width="394" height="176" rx="16" fill="#19263a" stroke="#405570" stroke-width="2"/>
+<text x="990" y="404" font-size="23" fill="#6cddbb" font-weight="700">Acoustic activity</text>
+<text x="990" y="439" font-size="18" fill="#edf3fb">Fast observations from audio energy</text>
+<text x="990" y="467" font-size="18" fill="#edf3fb">New activity can trigger a pause</text>
+<text x="990" y="495" font-size="18" fill="#edf3fb">A reason to wait for fresh words</text>
+<text x="990" y="523" font-size="18" fill="#edf3fb">Activity alone does not explain intent</text>
+<polyline points="228,304 228,366" fill="none" stroke="#afbed2" stroke-width="3" marker-end="url(#arrow)"/>
+<polyline points="1167,304 1167,366" fill="none" stroke="#afbed2" stroke-width="3" marker-end="url(#arrow)"/>
+<polyline points="423,456 499,456" fill="none" stroke="#afbed2" stroke-width="3" marker-end="url(#arrow)"/>
+<polyline points="968,456 892,456" fill="none" stroke="#afbed2" stroke-width="3" marker-end="url(#arrow)"/>
+<rect x="36" y="660" width="385" height="176" rx="16" fill="#19263a" stroke="#405570" stroke-width="2"/>
+<text x="56" y="694" font-size="23" fill="#ffd084" font-weight="700">LFM3 / private drafting</text>
+<text x="56" y="729" font-size="18" fill="#edf3fb">Available words + played history</text>
+<text x="56" y="757" font-size="18" fill="#edf3fb">Private, bounded response draft</text>
+<text x="56" y="785" font-size="18" fill="#edf3fb">Fresh complete state on revision</text>
+<text x="56" y="813" font-size="18" fill="#edf3fb">Internal reasoning stays private</text>
+<rect x="503" y="660" width="385" height="176" rx="16" fill="#19263a" stroke="#405570" stroke-width="2"/>
+<text x="523" y="694" font-size="23" fill="#6cddbb" font-weight="700">Phrase commitment + Pocket</text>
+<text x="523" y="729" font-size="18" fill="#edf3fb">Gate on quiet floor + ASR readiness</text>
+<text x="523" y="757" font-size="18" fill="#edf3fb">Commit a complete bounded phrase</text>
+<text x="523" y="785" font-size="18" fill="#edf3fb">Synthesize only committed text</text>
+<text x="523" y="813" font-size="18" fill="#edf3fb">Stream audio chunks progressively</text>
+<rect x="970" y="660" width="394" height="176" rx="16" fill="#19263a" stroke="#405570" stroke-width="2"/>
+<text x="990" y="694" font-size="23" fill="#6cddbb" font-weight="700">Speech output</text>
+<text x="990" y="729" font-size="18" fill="#edf3fb">Small, bounded audio queue</text>
+<text x="990" y="757" font-size="18" fill="#edf3fb">Priority pause / resume / flush</text>
+<text x="990" y="785" font-size="18" fill="#edf3fb">Reject obsolete response audio</text>
+<text x="990" y="813" font-size="18" fill="#edf3fb">Confirm what reached the output</text>
+<polyline points="570,548 570,594 228,594 228,656" fill="none" stroke="#afbed2" stroke-width="3" marker-end="url(#arrow)"/>
+<text x="250" y="625" font-size="18" fill="#ffd084">draft / revise</text>
+<polyline points="695,548 695,656" fill="none" stroke="#afbed2" stroke-width="3" marker-end="url(#arrow)"/>
+<text x="716" y="609" font-size="18" fill="#ffd084">wait / emit</text>
+<polyline points="820,548 820,579 1167,579 1167,656" fill="none" stroke="#afbed2" stroke-width="3" marker-end="url(#arrow)"/>
+<text x="985" y="622" font-size="18" fill="#ffd084">output controls</text>
+<polyline points="423,747 499,747" fill="none" stroke="#afbed2" stroke-width="3" marker-end="url(#arrow)"/>
+<text x="432" y="723" font-size="16" fill="#afbed2">text</text>
+<polyline points="890,747 966,747" fill="none" stroke="#afbed2" stroke-width="3" marker-end="url(#arrow)"/>
+<text x="902" y="723" font-size="16" fill="#afbed2">audio</text>
+<rect x="36" y="926" width="1328" height="110" rx="16" fill="#19263a" stroke="#405570" stroke-width="2"/>
+<text x="56" y="960" font-size="23" fill="#6cddbb" font-weight="700">Confirmed conversation memory</text>
+<text x="56" y="995" font-size="18" fill="#edf3fb">Complete confirmed speech enters dialogue; partial interruptions remain metadata.</text>
+<text x="56" y="1023" font-size="18" fill="#edf3fb">Valid played history and new user words inform the next response.</text>
+<polyline points="1167,838 1167,922" fill="none" stroke="#afbed2" stroke-width="3" marker-end="url(#arrow)"/>
+<text x="1190" y="882" font-size="18" fill="#afbed2">receipts</text>
+<text x="36" y="1065" font-size="18" fill="#afbed2">Conceptual architecture. Arrows show responsibilities, not latency measurements.</text>
+</g>
+</svg>

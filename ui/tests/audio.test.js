@@ -5,6 +5,60 @@ import vm from "node:vm";
 import { encodePCM, decodePCM, StreamingResampler } from "../static/audio-utils.js";
 import { browserOS, microphoneConstraints, microphoneError } from "../static/microphone.js";
 import { createPlaybackReceipt } from "../static/playback-acks.js";
+import { AudioTimeline } from "../static/audio-timeline.js";
+import { ResponseLatency } from "../static/latency.js";
+import { SessionHistory } from "../static/session-history.js";
+
+test("audio receipt latency maps resampled capture indices using one browser clock", () => {
+  const latency = new ResponseLatency(3);
+  latency.capture(0, 960, 48000, 1020);
+  latency.capture(960, 960, 48000, 1040);
+  const audio = {gen_id: 1, sample_rate: 24000, input_timing: {start_sample: 0, end_sample: 720}};
+  const result = latency.receive(audio, 1200);
+  assert.equal(result.end_to_audio_ms, 170); // End lies halfway through the second frame.
+  assert.ok(Math.abs(result.start_to_audio_ms - 200) < .1);
+  assert.equal(latency.receive(audio, 1300), null); // First packet only.
+  assert.equal(latency.receive({gen_id: 2}, 1300), null); // No fabricated timing for acknowledgements.
+  for (let index = 2; index < 100; index++) latency.capture(index * 960, 960, 48000, 1020 + index * 20);
+  assert.equal(latency.frames.length, 3);
+  assert.equal(latency.receive({...audio, gen_id: 3}, 4000), null); // Expired observations stay unknown.
+  latency.reset(); assert.equal(latency.latest, null);
+});
+
+test("session transcript survives prompt eviction and orders late complete playback correctly", () => {
+  const history = new SessionHistory(3);
+  const entry = (entry_id, generation_id, role, content, interrupted = false) => ({entry_id, generation_id, role, content, interrupted});
+  history.merge([entry(1, 1, "user", "motion"), entry(2, 1, "assistant", "", true)]);
+  history.merge([entry(3, 2, "user", "speed")]);
+  history.merge([entry(2, 1, "assistant", "Motion changes position.")]);
+  assert.deepEqual(history.ordered().map(item => item.content), ["motion", "Motion changes position.", "speed"]);
+  history.merge([entry(3, 2, "user", "speed")]); // Snapshot containing only recent prompt entries.
+  assert.equal(history.ordered().length, 3);
+  history.merge([entry(4, 2, "assistant", "Speed measures it.")]);
+  history.merge([entry(1, 1, "user", "motion")]); // Old snapshots cannot reinsert evicted display entries.
+  assert.equal(history.entries.size, 3); assert.equal(history.omitted, 1);
+  history.reset(); assert.equal(history.entries.size, 0);
+});
+
+test("audio tracks use elapsed time and leave missing intervals silent", () => {
+  const timeline = new AudioTimeline();
+  timeline.observe(.3, 0);
+  timeline.observe(.1, 20);
+  assert.equal(timeline.values(0).at(-1), .3);
+  const delayed = timeline.values(800);
+  assert.equal(delayed.at(-11), .3);
+  assert.ok(delayed.slice(-10).every((value) => value === 0));
+  assert.ok(timeline.values(8000).every((value) => value === 0));
+});
+
+test("audio history stays bounded across long captures and resets between sessions", () => {
+  const timeline = new AudioTimeline();
+  for (let index = 0; index < 10000; index++) timeline.observe(.2, index * 20);
+  assert.equal(timeline.slots.length, 100);
+  assert.ok(timeline.values(199980).every((value) => value === .2));
+  timeline.reset();
+  assert.ok(timeline.values(199980).every((value) => value === 0));
+});
 
 test("buffer credits are returned before delayed output confirmation", async () => {
   const messages = [], timers = [];
@@ -117,4 +171,39 @@ test("playback ACK follows rendering, pause retains data, flush rejects stale au
   sink.process([], [[out]]);
   assert.ok(out.every((sample) => sample === 0));
   assert.equal(sink.messages.at(-1).type, "flushed");
+});
+
+test("speech pause fades smoothly and never confirms a partly rendered packet", () => {
+  const sink = worklet("playback");
+  sink.port.onmessage({data:{type:"audio",gen_id:0,seq:1,pcm:new Float32Array(4800).fill(1)}});
+  sink.port.onmessage({data:{action:"pause",gen_id:0,fade_ms:40}});
+  const samples = [];
+  for (let index = 0; index < 8; index++) {
+    const out = new Float32Array(128); sink.process([],[[out]]); samples.push(...out);
+  }
+  assert.ok(samples[0] > .99);
+  assert.ok(samples.slice(1,960).every((value,index) => value <= samples[index]));
+  assert.ok(samples.slice(960).every(value => value === 0));
+  assert.equal(sink.offset,960);
+  assert.equal(sink.messages.length,0);
+  sink.port.onmessage({data:{action:"resume",gen_id:0,fade_ms:40}});
+  const first = new Float32Array(128); sink.process([],[[first]]);
+  assert.ok(first[0] > 0 && first[0] < .01 && first[127] > first[0]);
+  for (let index = 0; index < 30; index++) sink.process([],[[new Float32Array(128)]]);
+  assert.equal(sink.messages.length,1);
+  assert.equal(sink.messages[0].seq,1);
+});
+
+test("priority flush bypasses a speech fade and rejects stale PCM and controls", () => {
+  const sink = worklet("playback");
+  sink.port.onmessage({data:{type:"audio",gen_id:0,seq:1,pcm:new Float32Array(4800).fill(1)}});
+  sink.port.onmessage({data:{action:"pause",gen_id:0,fade_ms:40}});
+  sink.process([],[[new Float32Array(128)]]);
+  sink.port.onmessage({data:{action:"flush",gen_id:1}});
+  sink.port.onmessage({data:{action:"resume",gen_id:0,fade_ms:40}});
+  sink.port.onmessage({data:{type:"audio",gen_id:0,seq:2,pcm:new Float32Array(480).fill(1)}});
+  const out = new Float32Array(128); sink.process([],[[out]]);
+  assert.ok(out.every(value => value === 0));
+  assert.equal(sink.queue.length,0);
+  assert.deepEqual(sink.messages.map(message=>message.type),["flushed"]);
 });

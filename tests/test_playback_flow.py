@@ -1,15 +1,97 @@
 import asyncio
+import time
 
 import numpy as np
 import pytest
 
 from core.config import Config
 from core.duplex import DuplexEngine
+from core.interfaces import ASREvent
 from core.playback import Packet
 from core.policy.phrases import phrase_from_draft
 from core.state import Segment
 from core.utils.trace import Trace
 from ui.playback import BrowserPlayback, Outbox
+
+
+async def test_manual_pause_keeps_capture_and_receipts_without_releasing_audio(tmp_path):
+    config = Config.model_validate({"logging": {"trace_dir": tmp_path}})
+    playback = BrowserPlayback(Outbox())
+    engine = DuplexEngine(config, playback=playback)
+    engine.trace = Trace(config)
+    await playback.start(engine._reduce)
+    engine.state.segments[(0, 1)] = Segment(0, 1, "A complete sentence.")
+    engine.state.synthesizing = True
+    packet = Packet(0, 1, 1, np.zeros(480, dtype=np.float32), True)
+    try:
+        receipt = asyncio.get_running_loop().create_future()
+        await engine._reduce("pcm", (packet, receipt))
+        receipt = asyncio.get_running_loop().create_future()
+        await engine._reduce("output_pause", (True, receipt))
+        for sample in range(0, 4800, 480):
+            await engine._reduce("capture", (np.zeros(480), sample, time.monotonic_ns()))
+        # Policy ticks during a manual hold must not release queued output.
+        await engine._reduce("tick", time.monotonic_ns() + 2_000_000_000)
+        assert engine.models.asr.received_samples == engine.state.capture_sample == 4800
+        assert engine.state.output_paused and playback.paused
+        assert engine.state.gen_id == 0
+        await playback.consumed({"gen_id": 0, "seq": 1})
+        assert engine.state.render_pending_samples == 480
+        assert not engine.state.history and not engine.audio_space.is_set()
+        receipt = asyncio.get_running_loop().create_future()
+        await engine._reduce("output_pause", (False, receipt))
+        assert not playback.paused and engine.audio_space.is_set()
+        assert engine.state.gen_id == 0
+        await playback.acknowledge({"gen_id": 0, "seq": 1})
+        assert engine.state.history[-1]["content"] == "A complete sentence."
+    finally:
+        await engine.close()
+
+
+async def test_resume_revises_speech_captured_during_hold_before_releasing_old_audio(tmp_path):
+    config = Config.model_validate(
+        {
+            "logging": {"trace_dir": tmp_path},
+            "scheduler": {"barge_in_grace_ms": 0, "context_window_ms": 0},
+        }
+    )
+    playback = BrowserPlayback(Outbox())
+    engine = DuplexEngine(config, playback=playback)
+    engine.trace = Trace(config)
+    await playback.start(engine._reduce)
+    state = engine.state
+    state.user_text = "What is the capital of India?"
+    state.recorded_user_length = state.draft_text_length = len(state.user_text)
+    state.transcript_revision = state.draft_revision = 1
+    state.synthesizing = False
+    state.segments[(0, 1)] = Segment(0, 1, "New Delhi.")
+    try:
+        receipt = asyncio.get_running_loop().create_future()
+        await engine._reduce("pcm", (Packet(0, 1, 1, np.zeros(480), True), receipt))
+        receipt = asyncio.get_running_loop().create_future()
+        await engine._reduce("output_pause", (True, receipt))
+        await engine._reduce("capture", (np.full(480, 0.1), 0, time.monotonic_ns()))
+        assert state.paused and state.pause_capture_sample == 0
+        await engine._reduce(
+            "asr",
+            ASREvent(
+                "word",
+                time.monotonic_ns(),
+                "Sorry, I mean England.",
+                metadata={"audio_end_sample": 480},
+            ),
+        )
+        assert state.output_paused and playback.paused
+        assert state.gen_id == 0 and state.capture_sample == 480
+        receipt = asyncio.get_running_loop().create_future()
+        await engine._reduce("output_pause", (False, receipt))
+        assert state.gen_id == playback.active_gen == 1
+        assert state.generating and "England" in state.pending_user_text
+        assert not state.history
+        with pytest.raises(ValueError, match="Stale"):
+            playback.enqueue(Packet(0, 1, 2, np.zeros(480)))
+    finally:
+        await engine.close()
 
 
 async def test_consumed_audio_returns_credits_without_confirming_heard_text(tmp_path):

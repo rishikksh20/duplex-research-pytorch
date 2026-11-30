@@ -876,3 +876,492 @@ warning remains. Checkpoints, generated audio and run outputs stay ignored.
 References: [NVIDIA model card](https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b),
 [Liquid model card](https://huggingface.co/LiquidAI/LFM3-1.7B),
 [Kyutai model card](https://huggingface.co/kyutai/stt-1b-en_fr).
+
+## 2026-11-28 18:41 Asia/Colombo — Stage 2 causal controller and learning package
+
+### Rationale and scope
+
+Implemented the approved Stage 2 plan as additive policy/training modules with
+focused hooks into the existing reducer. The working rule controller remains
+the default. ASR/LLM/TTS adapters, browser transport and playback code were not
+rewritten. Stage 2 code and synthetic feasibility checks are distinct from
+acceptance on licensed conversations or real users; the guide's acceptance boxes
+are not marked passed on synthetic evidence.
+
+### Policy and runtime changes
+
+- Added a common four-head action vocabulary, conditional masks and shared
+  categorical probability calculation for collection/training. Every Boolean
+  action context has a legal no-op; forced heads contribute zero log probability.
+  Masks account for earlier-head effects, pending synthesis before its first PCM,
+  stale revisions, ASR readiness and conflicting answer/ACK emission.
+- Added a small causal PyTorch GRU and strict, checksummed checkpoint artifacts.
+  Feature names/hash, action vocabulary/hash, architecture, encoder identity,
+  train-only normalization, dataset split hash, settings and seeds are saved.
+  Old/incompatible artifacts fail startup. Optimizer/RNG snapshots are saved;
+  full experiment resume remains Stage 3 work.
+- Added opt-in recording, shadow evaluation and learned control behind the
+  existing `decide(...) -> Decision` facade and dispatcher. In shadow mode the
+  GRU only proposes decisions. In explicit control mode its floor head owns
+  onset pausing; automatic rule pauses otherwise remain intact and are logged
+  as overrides. Inference failure records a fallback to rules for the session.
+  Emergency stop, generation rejection, capture, buffer limits and played-history
+  contracts stay outside learned timing decisions.
+- Kept the Stage 1 25-field telemetry intact and added a separate, hashed policy
+  schema: **55 fields** for the telemetry baseline, presence bits, availability
+  timestamps, capture indices and action context. Added actual fast-acoustic and
+  ASR-progress availability times. Missing provider features stay neutral/invalid.
+- Added optional frozen native HF semantic features for partial user text,
+  current draft and confirmed played text. Jobs are generation/text-key tagged;
+  stale results are rejected. The worker and 64-entry embedding cache are bounded
+  and joined before release. A pinned encoder preparation helper reuses HF files.
+  Full-width MiniLM mean-pooled features were checked; reduced-prefix dimensions
+  remain an explicit, unvalidated compression option.
+
+### Data and learning changes
+
+- Added separate helpers under `script/policy/`, root `train.py` dispatch, one
+  strict training configuration and a controller-only `policy` uv extra.
+  `pyproject.toml` and `uv.lock` were updated together; the lock still resolves
+  97 packages without changing their versions.
+- Added manifests and NPZ episodes with checksums, annotation provenance,
+  conversation/speaker/voice/scenario grouping, deterministic connected splits,
+  contiguous windows, burn-in and padding masks. Full-Duplex-Bench is test-only.
+  Unknown labels are excluded rather than interpreted as no-op supervision.
+- Added export of actual policy traces and real-time aligned stereo preprocessing
+  through the selected ASR backend. Human tracks provide floor/ACK targets;
+  draft, pending-audio and compute slots are marked unavailable. Transcripts and
+  future annotations cannot enter earlier observations. Original annotations are
+  preserved separately. Nonzero offset/drift requires explicit prealignment.
+  Weight loading finishes before the capture clock starts, preventing an initial
+  catch-up burst; processing duration and EOF padding are separately recorded.
+- Added SFT with capped class weights and a sum of per-head losses so sparse ACK
+  labels retain their weight. WL uses causal still-speaking paths, aggregates
+  pause/yield for stop windows, supports optional latency shaping and computes
+  first-hit likelihood in log space. Extremely unlikely events and temporarily
+  illegal hazards retain finite, useful gradients.
+- Added recurrent trajectory GRPO with a fixed behavior policy per group,
+  matching exogenous scenario/latency seeds, stored old joint probabilities,
+  exact legal categorical reference KL, repeated full-trajectory updates and
+  per-trajectory normalization. Groups come only from training-split scenarios.
+  Equal rewards yield zero group advantage; WL auxiliary gradients remain.
+- Added optional PPO/GAE with terminal/truncation handling, and held-out confusion,
+  calibration, event-window and matched synthetic rollout reports. The simulator
+  regenerates draft/queue/context state after actions. It does not model
+  counterfactual human reactions, echo or tool side effects.
+- Added [Stage 2 usage](stage2-usage.md), updated README and repository guidance.
+  Checkpoints, generated speech, source data and reports stay in ignored paths.
+
+### Checks and evidence
+
+| Check | Result |
+|---|---|
+| `uv run ruff check .` / `uv run ruff format --check .` | Passed; 102 Python files |
+| `uv lock --check --offline` | Passed; 97 packages |
+| `uv run pytest` / `uv run --extra ui pytest` | **140 passed** in each run |
+| Browser audio tests | **9 passed** |
+| New policy regressions | 29 tests cover legal no-ops, conditional/joint probability parity, causal/streaming GRU output, schemas/checksums, missing/future/stale features, burn-in/padding, split leakage, human-channel import, WL hazards/gradients, forced heads, zero-variance groups, terminal/truncated GAE, repeated updates, reference freezing, shadow isolation and sparse-head loss weighting |
+| Original mock inference | Correct response; `runs/20261128-183658-9a12fb92` |
+| Original four Stage 1 benchmark scenarios | Zero capture gaps, overloads or faults; `runs/stage2-stage1-regression.json` |
+| SFT/WL checkpoint engine integration | Eight bounded replays across the original four scenarios; no capture gaps, overloads or runtime faults; `runs/stage2/engine-replay-report.json` |
+| Learning smoke runs | SFT, SFT+WL, GRPO and PPO complete; CPU repeatability and repeated-update/reference tests pass |
+
+The frozen native encoder check used
+`sentence-transformers/all-MiniLM-L6-v2` at revision
+`1110a243fdf4706b3f48f1d95db1a4f5529b4d41`, full width 384. The mock-specialist
+runtime produced **1,207-field** observations, with available user embeddings on
+11 of 40 ticks, no future availability and successful worker/model release.
+Trace: `runs/20261128-182717-c3bde486`. This tests the real encoder integration,
+not real ASR/LLM/TTS speech quality.
+
+The stereo importer also processed **6 seconds / 75 ticks** of generated speech
+with real Nemotron CUDA BF16. It recognized both India and England, retained real
+arrival timing, and left unobservable queue/draft supervision invalid. Final
+processing time was about **6.31 seconds**, excluding model load, including EOF
+drain. Reports are under `runs/stage2/preprocess/`. Generated input is not a
+licensed human conversation or a physical microphone acceptance test.
+
+The real browser shadow test used **Nemotron CUDA → LFM3 CUDA → Pocket CPU** and
+the experimental CPU GRU. It committed the India answer and then `London` after
+the correction, without page errors or spoken internal markers. All **97 policy
+ticks** recorded GRU proposals while rules controlled audio. Tick computation
+p50/p95 was **2.50/6.34 ms** on this host. Capture continued for **85 packets during
+playback**, with zero capture gaps, overloads or runtime faults; within-phrase
+browser-frame playback gaps had p50/p95 **0 ms**. Stop ended capture tracks and
+released the session. Trace: `runs/20261128-182814-bbc655f5`; reports are under
+`runs/stage2/`. The temporary port 8781 server was shut down.
+
+### Limitations and benchmark result
+
+The small experimental SFT+WL checkpoint did **not** beat the rule baseline.
+On the held-out synthetic windows it missed both positive interruption windows
+while rejecting four negative windows. Matched synthetic mean reward was about
+**-0.4875 for the GRU vs 0.5125 for the masked heuristic**. These are simulator
+results, not real-dialogue measurements. The checkpoint stays experimental;
+rules remain the default and shadow mode is the documented first step.
+
+No licensed/consented corpus was supplied or downloaded. Real-dialogue SFT/WL
+calibration, semantic-policy quality, physical microphone/echo behavior, Mac
+hardware and Stage 3 interactive training/promotion remain unvalidated. The
+synthetic RL path explicitly rejects semantic checkpoints rather than inventing
+semantic observations. Existing Starlette/httpx, native RNN compaction and LFM3
+reference-kernel warnings remain. No speech specialist was trained or changed.
+
+## 2026-11-29 18:54 Asia/Colombo — Training guide: objectives, datasets and code references
+
+**Rationale:** document how the implemented policy is trained, including the
+architecture, objective equations, dataset roles and exact source locations,
+without presenting roadmap datasets or synthetic experiments as established
+real-dialogue results.
+
+**Changes:** added [training.md](training.md) and linked it from the documentation
+index and Stage 2 usage guide. The guide follows data preparation → SFT → SFT+WL
+→ GRPO or optional PPO, explains conditional action probabilities, WL survival
+likelihood, group advantages, clipped actor/value losses, reference KL, GAE and
+the simulator's actual reward formula. It includes commands, checkpoint and
+evaluation behavior, and a file/symbol map for the architecture and loss code.
+Dataset names distinguish the implemented synthetic/runtime sources from Fisher,
+Switchboard and CANDOR candidate inputs and evaluation-only Full-Duplex-Bench;
+external dataset descriptions link to primary sources.
+
+**Checks:** `uv run ruff check .` passed;
+`uv run ruff format --check .` passed (103 files);
+`uv run pytest` passed (140 tests, one existing Starlette/httpx deprecation
+warning). All 57 local links across the new guide and its two updated entry
+pages resolve; code/math fences are balanced, the documented baseline feature
+dimension matches `ObservationSchema`, and `git diff --check` passed.
+
+**Limitations:** documentation only. No model, runtime, optimizer, configuration
+or dependency code changed; no corpus was downloaded and no new training or
+hardware acceptance experiment was performed. The guide explicitly describes
+synthetic-only RL collection, terminal-only PPO rewards, absent corpus-specific
+download adapters and the experimental checkpoint's limits.
+
+## 2026-11-30 16:22 Asia/Colombo — Illustrated Stage 1 full-duplex architecture blog
+
+**Rationale:** explain the developed Nemotron 0.6B → LFM3 1.7B → Pocket TTS
+demo as an accessible, detailed architecture article grounded in executable
+code. Keep the requested scope to frozen specialists and deterministic rules,
+and distinguish the implemented demo from the numbered design backlog.
+
+**Changes:** added [stage1-full-duplex-blog.md](stage1-full-duplex-blog.md),
+approximately 6,300 words organized into sixteen steps, and linked it from the
+documentation index. The article explains repository ownership, continuous
+capture, persistent resampling/STFT overlap, cached RNN-T decoding, observed
+ASR progress and final-word commitment gates, single-writer state reduction,
+rule decisions, fresh LFM3 request caches and reasoning suppression, bounded
+Pocket phrases, generation cancellation, browser consumption/played receipts,
+conservative history, model selection/cache preparation, cleanup, trace
+interpretation, and validation limitations. It documents the browser silence
+slider's override of both quiet intervals and the distinction between generic
+and interactive phrase-window settings.
+
+Added two SVG diagrams, two looping GIFs, and two static PNG alternatives under
+`docs/assets/stage1/`. The original illustrations are reproducible through
+[script/render_stage1_blog.py](../script/render_stage1_blog.py); Pillow is an
+isolated documentation-rendering dependency, with no project dependency or lock
+change. Animations explicitly identify their phases as conceptual and contain
+no recorded audio. No runtime, model, UI behavior, or configuration was changed.
+
+**Checks:**
+
+- `uv run ruff check .` and `uv run ruff format --check .` passed, covering
+  105 Python files.
+- `uv run pytest` and `uv run --extra ui pytest` each passed all 140 tests
+  (24.68 s and 24.60 s), with the existing Starlette/httpx deprecation warning.
+- `node --test --test-isolation=none ui/tests/audio.test.js` passed all nine
+  browser audio tests.
+- Mock correction inference completed. All four Stage 1 benchmark scenarios
+  completed with zero capture gaps, queue overloads, or runtime faults; the
+  correction scenario explicitly rejected one stale PCM packet. The summary
+  remains outside version control at `/tmp/duplex-blog-validation/stage1-report.json`.
+- All 42 article-local references resolve; code fences are balanced, and the
+  article contains no later-stage learning discussion. Both SVGs parse and were
+  rasterized for visual inspection. Every GIF frame decoded successfully:
+  56 frames / 14.84 s and six frames / 13.20 s, both at 1280 × 800 with looping
+  enabled. Diagram previews and animation phases were visually reviewed.
+- `git diff --check` passed. Validation used a writable temporary uv cache.
+
+**Limitations:** no new physical microphone, speaker/echo, real-checkpoint,
+speech-quality, or hardware acceptance trial was performed. The article labels
+the 28 November generated-speech browser evidence as historical rather than a
+new measurement. Initial sandboxed async checks hung; a minimal
+`asyncio.to_thread()` reproducer also hung during event-loop shutdown. The same
+reproducer shut down cleanly outside the sandbox, where the complete Python
+suites and mock runtime checks then passed. No runtime workaround was introduced.
+
+## 2026-11-30 16:31 Asia/Colombo — Concept-first full-duplex architecture article
+
+**Rationale:** the user clarified that the blog should explain the architecture,
+its reasoning, and the rules coordinating the Stage 1 pipeline, without a
+repository tour or demo UI guide. Read the requested editorial reference,
+[How we built Duo](https://duplexio.ai/blog/how-we-built-duo/), and used its
+problem-to-architecture progression as a structural reference for original
+prose about this different, frozen-specialist system.
+
+**Changes:** rewrote [stage1-full-duplex-blog.md](stage1-full-duplex-blog.md) as
+an approximately 4,100-word article titled “Building a voice assistant that can
+listen while it speaks.” Removed directory listings, source-file tours, setup
+commands, model-picker instructions, UI details, benchmark instructions, and
+historical performance results. The article now develops continuous input,
+specialist assembly, private drafting, separate stream clocks, seven
+coordination rules, correction handling, generation invalidation, output
+confirmation, conservative memory, and bounded state as a connected conceptual
+explanation. Its rule descriptions remain grounded in the implemented Stage 1
+behavior; no later-stage learning mechanisms were added.
+
+Replaced the module-map illustration with a high-level architecture diagram,
+added an original parallel-stream timeline, and revised both animations and the
+speech-lifecycle diagram to remove repository and browser-specific terminology.
+The article now embeds three SVG diagrams and two GIFs, retaining static PNG
+alternatives for the animations. Updated the figure generator and documentation
+index to match the new framing and title.
+
+**Checks:** `uv run ruff check .` and `uv run ruff format --check .` passed
+(105 Python files). `uv run pytest` passed all 140 tests in 24.95 seconds with
+the existing Starlette/httpx deprecation warning; it used the previously
+authorized sandbox exception for the verified asyncio shutdown issue. All seven
+local article image/fallback references resolve. The article was checked for
+absence of repository/UI walkthroughs and later-stage learning discussion.
+All three SVGs parse, rasterize, and keep text within their outer margins;
+their previews were visually reviewed. Both regenerated GIFs decode completely
+(56 frames / 14.84 seconds and six frames / 13.20 seconds at 1280 × 800).
+`git diff --check` passed.
+
+**Limitations:** documentation and illustration changes only. No specialist,
+runtime, UI behavior, dependency, or configuration was changed. Illustrations
+show conceptual ordering and carry no measured latency claim. No new hardware,
+physical microphone, echo, or real-model experiment was performed, and the
+article does not attribute the reference system's model mechanisms to this
+rule-coordinated cascade.
+
+## 2026-11-30 17:13 Asia/Colombo — Light voice workspace and coordinated pause
+
+**Rationale:** simplify the demo around the requested interaction: choose models
+in a sidebar, control a session in one square card, see assistant activity in a
+second square card, and follow both voices through audio tracks and transcripts.
+
+**Changes:** replaced the dark dashboard with a light, responsive workspace.
+Model/device selection now sits in the sidebar, with microphone and timing
+options under collapsed session settings. The central pair of square cards
+contains accessible Start/Pause/Stop controls and a CSS assistant visual with
+listening, thinking, speaking, paused, and idle states. Speaking animation is
+driven by confirmed playback activity; reduced-motion preferences disable it.
+User and assistant tracks show a bounded eight-second energy history, followed
+by recognized user text and complete confirmed assistant phrases. Tracks use
+elapsed-time buckets, preserving silent intervals regardless of update rate.
+User transcripts retain earlier turns. Private drafts, metrics, events, and
+summary download remain available in collapsed session details. Mock tone
+labels, explicit provider/device selection, and first-use cache preparation
+remain available. Updated the UI guide for the new layout.
+
+Added a reducer-owned manual output hold and WebSocket pause/resume messages.
+Pause keeps capture and ASR active, blocks new speech dispatch and PCM delivery,
+and remains separate from automatic acoustic pauses. Resume reconciles fresh
+recognized input before releasing queued audio. Capture onset still records
+the proper interruption boundary when held audio is awaiting playback. Output
+credits and played confirmation remain separate; in-flight valid receipts do
+not reopen audio space during a hold. Manual holds survive generation flushes,
+and deliberate pause time is excluded from playback/scenario failure deadlines.
+Stop retains priority invalidation and releases worklets, tracks, timers, and
+model resources. No specialist, checkpoint, dependency, or lock change was made.
+
+**Checks:**
+
+- `uv run ruff check .` and `uv run ruff format --check .` passed, covering
+  105 Python files; JavaScript syntax and `git diff --check` passed.
+- `uv run pytest` and `uv run --extra ui pytest` each passed all 142 tests
+  (24.83 / 24.91 seconds), with the existing Starlette/httpx warning.
+  New regressions cover continuous capture and in-flight receipts during a
+  manual hold, and correction-driven revision before resumed playback.
+- `node --test --test-isolation=none ui/tests/audio.test.js` passed all eleven
+  tests, including time-based silent gaps and bounded/reset audio histories.
+- Mock CLI inference returned `Four.`. All four Stage 1 mock benchmarks had
+  zero capture gaps, overloads, or runtime faults; the correction scenario
+  explicitly rejected one stale PCM packet.
+- Actual headless Chromium exercised the page/worklets at 1440 × 1100 and
+  390 × 844. Both desktop center cards measured 413 × 413; neither viewport
+  overflowed horizontally. Sidebar model selection, saved preferences,
+  listening/thinking/speaking/paused/idle visual states, ordered playback
+  receipts, both transcripts, corrected-turn retention, stop during a hold,
+  restart, and synthetic microphone-track cleanup passed without page errors.
+- A browser output hold lasted **22.43 seconds**, exceeding the acoustic
+  takeover, playback watchdog, and scenario idle intervals, then resumed and
+  completed successfully. Its 120 capture packets / 57,600 samples remained
+  contiguous. The correction session preserved 240 packets / 115,200 samples.
+  The checked browser traces had zero overloads or runtime/shutdown faults.
+  Screenshots, traces, scripts, and reports remain outside version control
+  under `/tmp/duplex-light-ui-validation/`.
+
+**Limitations:** browser validation used explicitly labelled mock tones and a
+synthetic browser microphone, not a physical microphone, speaker/echo test, or
+real-checkpoint speech-quality measurement. Python async and local browser checks
+used the previously authorized sandbox exception for the verified wakeup issue.
+The temporary port-8791 QA server was shut down. Restart an existing demo server
+and reload its page to use the new pause/resume protocol.
+
+## 2026-11-30 20:28 Asia/Colombo — Adjustable ASR context and smoother interruption timing
+
+**Rationale:** avoid interpreting an unfinished cancellation prefix as the full
+request, including “stop thermodynamics explain motion,” while keeping speech
+output independent of ASR-to-LLM collection. Make timing adjustable without
+blocking capture, synthesis, or priority Stop.
+
+**Changes:** added `scheduler.context_window_ms` (default 160, range 0–1000 ms)
+and `scheduler.barge_in_grace_ms` (default 160, range 0–400 ms), with independent
+sliders under sidebar Session settings. Choices persist in browser storage and
+travel in the session Start request; explicit zero disables either delay, and
+omitted fields preserve configured profiles. Session settings remain locked
+during a run. No dependency or model asset changes were made.
+
+Added `core/policy/utterance.py` for bounded causal word collection and narrow
+English cancellation/replacement interpretation. Raw transcripts/history remain
+unchanged; a recognized compound instruction receives an explicit clause
+boundary in LLM context, with voice-input guidance covering punctuation loss,
+topic switches, negation, and incomplete replacement requests. A completed
+stop-only turn is handled by the controller without asking the LLM for an empty
+response. Later requests remain eligible, with a fresh revision budget. A
+handled cancellation is tracked per utterance so its replacement response is
+not canceled by its own prefix. Continuous arrivals have a collection bound of
+`max(640 ms, selected context window)`; the existing request debounce and
+ASR-progress/final-word commitment gates remain in place.
+
+Acoustic overlaps now retain their onset text/sample/revision boundary while
+current output continues through the selected grace interval. Sustained speech
+pauses independently of text collection, while short observed acknowledgements
+can pass without a pause. Delayed words from older captured input remain
+separate from the new utterance. Normal browser pause/resume uses a bounded
+40 ms gain ramp, retaining partial packet offsets and confirming only completed
+packets. Priority flush, explicit cancellation, manual interruption, and Stop
+remain immediate and reject stale generations. No ASR alignment, confidence,
+semantic VAD, live flush, or general punctuation restoration was invented.
+Added raw/derived utterance, context-wait, and onset-availability trace fields;
+updated the UI guide with timing semantics and limits.
+
+**Checks:**
+
+- Ruff lint and formatting passed (107 Python files), JavaScript syntax checks
+  passed, and `git diff --check` passed.
+- `uv run pytest` and `uv run --extra ui pytest` each passed **163 tests**
+  (31.27 / 31.30 seconds) with the existing Starlette/httpx warning. After the
+  final stop-turn revision-budget reset, all **18 utterance tests** passed
+  again in 6.32 seconds. Coverage includes streamed topic switching, raw-history
+  preservation, stop-only recovery, negation, context/grace independence,
+  bounded collection, short/sustained activity, and actual UI config overrides.
+- Node audio tests passed **13 tests**, including smooth gain ramps, retained
+  partial packets, no premature played receipts, and emergency flush during a
+  fade. Existing consumption-credit, stale-generation, and capture checks pass.
+- Mock inference returned `Four.`. All four Stage 1 scenario benchmarks
+  completed without capture gaps, queue overloads, or runtime faults.
+- Actual Chromium exercised the new controls at 320/240 ms, persisted those
+  values and 0/0 ms across reloads, verified disabled controls during sessions,
+  pause/resume ramps, confirmed transcripts, stop/restart, responsive layout,
+  and synthetic microphone-track release with **zero page errors**. The mock
+  backchannel session made one LLM request with **zero pauses**. The correction
+  made two requests and one pause after the configured onset grace. Both kept
+  all **115,200 captured samples** contiguous. Within-phrase render gaps were
+  p95/max **0/0 ms** (148 and 181 measured packet gaps); capture continued for
+  154 and 126 packets during playback respectively.
+- An explicit offline smoke test loaded the already cached pinned LFM3 on CUDA.
+  The normalized example produced `Motion is the change in position over time.`
+  Negated-stop and stopping-distance cases also produced substantive answers.
+  No checkpoint download, ASR/TTS substitution, or specialist training occurred.
+  Reports and screenshots remain outside version control under
+  `/tmp/duplex-context-validation/`.
+
+**Limitations:** this is a small deterministic interpretation rule set, not a
+general intent parser or punctuation model. The browser checks used mock tones
+and a synthetic microphone; the real-model check covered text generation only.
+Physical microphone/speaker echo, real ASR on these utterances, subjective speech
+quality, and broad conversational naturalness were not acceptance-tested.
+The native LFM3 reference-kernel and dtype-deprecation warnings remain. Async,
+CUDA, and browser checks used the previously authorized sandbox exception.
+The temporary port-8792 server was shut down; restart an existing demo server
+and reload its page before using the new timing controls.
+
+### 2026-11-30 20:55 Asia/Colombo — Visible speech latency and continuous session context
+
+**Rationale:** expose response latency beside the main conversation, preserve
+context across requests until Stop, and prevent longer sessions from failing
+when their prompts exceed the selected model's context budget. Keep capture,
+interruption handling and playback independent of prompt preparation.
+
+**Changes:**
+
+- Added a compact top-right speech-end-to-first-audio readout, a secondary
+  speech-onset value and ASR/LLM/TTS timings. Live receipt timing maps capture
+  sample indices through resampling and uses one browser clock; a clearly
+  labelled server-TTS-ready estimate is the fallback. Neither is a physical
+  speaker-output measurement, and stage timings must not be summed.
+- Bound input start/end samples and availability timestamps to each response
+  and its PCM. A newer utterance cannot change an older response's measurement.
+  Browser timestamp rings and server timing maps remain bounded; no microphone
+  audio is retained for the readout. ASR first-word timing resets on detected
+  input turns instead of including initial session silence.
+- Scripted sessions now remain open after a fixture. Next scripted turn reuses
+  the same engine, ASR stream, model instances, trace and history, with contiguous
+  sample offsets. Stop ends the session; the optional 30-second test still
+  auto-stops. Live microphone follow-ups already share an engine and remain so.
+- Added stable conversation entry IDs and append-only `conversation` upserts in
+  the trace. The browser retains session text independently of the bounded
+  prompt cache, reconciles late complete playback and punctuation, and includes
+  conversation/context details in the downloaded summary. Paused backchannel
+  acknowledgements are recorded on resume. Idle scripted playback activity
+  becomes quiet instead of repeating stale acoustic features.
+- HF and MLX fit prompts with their real chat templates, reserving reply tokens
+  and removing whole oldest exchanges only on overflow. System instructions
+  and the latest request are retained; an oversized latest request fails
+  explicitly. The UI reports excluded older context. Normal prompts tokenize
+  once; overflow uses a logarithmic search without an extra model call. Each
+  request still starts with fresh model state, including LFM3's hybrid cache.
+- Preserved the 64-entry runtime cache; the browser view is bounded at 2,048
+  entries / 1 MiB, while the local trace journals the complete session. Drafts,
+  partial unheard assistant text and interruption markers stay out of dialogue.
+  Existing adjustable ASR settling, interruption grace, fades, consumption
+  credits and confirmed-playback history contracts remain in use.
+
+**Checks:**
+
+- `uv run ruff check .`, `uv run ruff format --check .` (108 Python files),
+  and `git diff --check` passed. `uv run pytest` and `uv run --extra ui pytest`
+  each passed **166 tests** (34.24 / 34.30 seconds), with the existing
+  Starlette/httpx deprecation warning. Tests cover actual repeated WebSocket
+  requests containing the prior confirmed exchange, history isolation/late
+  replacement, token-budget fitting, and latency attribution during new speech.
+- Node audio checks passed **15 tests**, including resampled timestamp mapping,
+  first-packet-only latency, unknown/expired observations, bounded transcript
+  retention and late playback reconciliation, alongside existing fade, flush,
+  capture and acknowledgement checks.
+- Mock inference returned `Four.`. The separate four-scenario Stage 1 benchmark
+  passed with zero capture gaps, overloads and runtime faults. An initial
+  concurrent benchmark process exited with SIGTERM before producing a report;
+  the independent rerun completed all four scenarios successfully.
+- Actual Chromium ran basic → correction → backchannel with one Start and two
+  Next scripted turn actions. The final run preserved all **288,000 samples**,
+  captured **294 packets during playback**, and measured maximum within-phrase
+  render gap **0 ms**. Session text and trace stayed continuous; Stop/new Start
+  reset history and latency; pause/resume, summary export, mobile layout and
+  audio-context/microphone release passed with zero page errors.
+- A separate temporary browser harness used generated microphone pulses,
+  synthetic ASR arrivals and mock TTS tones through the actual worklets. Two
+  turns populated browser-receipt latency (**738 / 721 ms** in this harness),
+  retained their transcripts, and released their generated tracks on Stop.
+  These values are infrastructure checks, not real speech latency measurements.
+- The already cached pinned LFM3 ran offline on CUDA: a follow-up returned
+  `Your name is Mira.` using prior context. A synthetic oversized transcript
+  omitted 38 old messages, retained 25, used **1,932 input + 64 reserved output
+  tokens within 2,048**, and still answered the latest name question correctly.
+  Its warm short follow-up first-text time was about 36 ms; that is text-only
+  generation, not end-to-end speech latency. No downloads or training occurred.
+- Reports/screenshots remain in `/tmp/duplex-session-validation/`. Temporary
+  loopback QA servers on ports 8793 and 8794 were shut down after validation.
+
+**Limitations:** bounded recent context does not provide unlimited LLM recall.
+The trace retains the session journal when prompt/display windows evict older
+entries. Energy-based speech timestamps and capture-frame arrival times are
+estimates, not alignment. Physical microphone/speaker echo, native Nemotron plus
+Pocket-TTS end-to-end latency, and subjective naturalness were not acceptance
+tested; native MLX execution was not available here. LFM3's existing reference
+kernel and dtype-deprecation warnings remain. Async, CUDA and browser checks
+used the established sandbox exception. Restart the demo server and reload the
+page to use the new session and audio metadata protocol.

@@ -4,6 +4,12 @@ import re
 
 from core.config import Config
 from core.policy.actions import Decision
+from core.policy.utterance import (
+    acoustic_pause_due,
+    context_ready,
+    floor_ready,
+    interpret_utterance,
+)
 from core.state import State
 
 ACK_WORDS = {"hmm", "hm", "mhm", "mm", "uh", "huh", "right", "yes", "yeah", "okay", "ok"}
@@ -19,37 +25,36 @@ class RuleBasedOrchestrator:
         self.config = config
 
     def decide(self, state: State, now_ns: int) -> Decision:
+        if state.output_paused:
+            return Decision()
         cfg = self.config.scheduler
-        silence_ms = (now_ns - state.last_speech_ns) / 1e6
         meaningful = any(c.isalnum() for c in state.user_text) and not is_acknowledgement(
             state.user_text
         )
         fresh = any(c.isalnum() for c in state.pending_user_text) and not is_acknowledgement(
             state.pending_user_text
         )
-        semantic_ready = (
-            self.config.models.asr.semantic_vad.enabled
-            and len(state.semantic_vad) == 4
-            and (now_ns - state.semantic_vad_ns) / 1e6 < 400
-            and state.semantic_vad[self.config.models.asr.semantic_vad.head_index]
-            >= self.config.models.asr.semantic_vad.threshold
-        )
-        silence_needed = cfg.semantic_silence_ms if semantic_ready else cfg.silence_ms
-        if re.search(r"(?:do not|don't) interrupt|let me finish", state.user_text.lower()):
-            silence_needed = max(silence_needed, 1200)
-        asr_ready = True
-        if self.config.models.asr.provider == "nemotron":
-            boundary = min(
-                state.capture_sample,
-                state.last_speech_sample + self.config.models.asr.silence_ms * 24,
+        can_speak = floor_ready(state, now_ns, self.config)
+        assembled = context_ready(state, now_ns, self.config)
+        utterance = interpret_utterance(state.latest_user_text)
+        if utterance.cancels:
+            response = bool(
+                state.generating
+                or state.draft
+                or state.synthesizing
+                or state.queued_samples
+                or state.render_pending_samples
+                or state.paused
             )
-            asr_ready = state.asr_processed_sample >= boundary and not state.asr_pending_word
-        can_speak = (
-            not state.user_active
-            and not state.waiting_for_asr
-            and asr_ready
-            and silence_ms >= silence_needed
-        )
+            if response and not state.utterance_cancelled:
+                # Explicit cancellation is independent of the text collection timer.
+                return Decision(floor="YIELD")
+            if utterance.kind == "cancel":
+                if can_speak and assembled and state.transcript_revision > state.answered_revision:
+                    return Decision(floor="YIELD")
+                return Decision()
+            if utterance.kind == "incomplete_switch" and not can_speak:
+                return Decision()
         if state.paused:
             new_words = state.user_text[state.pause_text_length :]
             if (
@@ -57,7 +62,7 @@ class RuleBasedOrchestrator:
                 and new_words.strip()
                 and not is_acknowledgement(new_words)
             ):
-                return Decision(floor="YIELD", generation="REVISE")
+                return Decision(floor="YIELD", generation="REVISE") if assembled else Decision()
             if not state.user_active and is_acknowledgement(new_words):
                 return Decision(floor="RESUME")
             if (now_ns - state.pause_ns) / 1e6 >= cfg.takeover_ms:
@@ -65,13 +70,19 @@ class RuleBasedOrchestrator:
                 # regenerating here would answer the old question again.
                 return Decision(floor="YIELD")
             return Decision()
-        if state.user_active and state.playing:
+        if (state.playing or state.synthesizing) and acoustic_pause_due(state, now_ns, self.config):
             return Decision(floor="PAUSE")
         updated = state.transcript_revision > state.draft_revision
         debounce = (now_ns - state.last_draft_ns) / 1e6 >= cfg.min_update_ms
         if state.waiting_for_asr:
             return Decision()
+        if fresh and updated and not assembled:
+            return Decision()
         if fresh and updated and (state.synthesizing or state.playing):
+            if state.barge_in_pending and state.playing:
+                # A short but meaningful overlap can arrive after the acoustic burst.
+                # Give the renderer its short fade before invalidating this generation.
+                return Decision(floor="PAUSE")
             return Decision(floor="YIELD", generation="REVISE")
         if (
             meaningful

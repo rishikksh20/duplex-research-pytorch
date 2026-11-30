@@ -14,6 +14,7 @@ class Packet:
     sequence: int
     pcm: np.ndarray
     last: bool = False
+    input_timing: dict | None = None
 
 
 class SimulatedPlayback:

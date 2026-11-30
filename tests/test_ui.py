@@ -1,4 +1,5 @@
 import asyncio
+import json
 import threading
 import time
 
@@ -107,6 +108,7 @@ def test_ui_assets_and_metadata_do_not_load_real_models(tmp_path):
             "app.js",
             "microphone.js",
             "audio-utils.js",
+            "audio-timeline.js",
             "styles.css",
             "capture-worklet.js",
             "playback-worklet.js",
@@ -120,7 +122,7 @@ def test_ui_assets_and_metadata_do_not_load_real_models(tmp_path):
         assert status["host"]["architecture"]
         assert "real ASR" in status["microphone_reason"]
         assert "--config configs/" in status["launch_command"]
-        assert "Real microphone" in client.get("/").text
+        assert "Live microphone" in client.get("/").text
         assert "Run with real ASR" in client.get("/setup").text
 
 
@@ -136,6 +138,36 @@ def test_real_microphone_metadata_exposes_worker_and_device_without_loading_mode
         assert not status["scenario_available"]
         assert status["models"]["llm"]["device"] == "cpu"
         assert status["models"]["asr"]["provider"] == "kyutai_rust"
+
+
+@pytest.mark.parametrize("choice", [None, (0, 0), (320, 240)])
+def test_context_and_grace_controls_reach_session_config(tmp_path, choice):
+    config = Config.model_validate(
+        {
+            "logging": {"trace_dir": tmp_path},
+            "scheduler": {"context_window_ms": 200, "barge_in_grace_ms": 80},
+        }
+    )
+    request = {"type": "start", "mode": "scenario", "scenario": "basic"}
+    if choice is not None:
+        request.update(context_window_ms=choice[0], barge_in_grace_ms=choice[1])
+    with TestClient(create_app(config)) as client:
+        status = client.get("/api/status").json()
+        assert status["context_window_ms"] == 200 and status["barge_in_grace_ms"] == 80
+        with client.websocket_connect("/ws") as socket:
+            socket.send_json(request)
+            while True:
+                message = socket.receive_json()
+                assert message["type"] != "error", message
+                if message["type"] == "ready":
+                    from pathlib import Path
+
+                    resolved = json.loads((Path(message["trace"]) / "config.json").read_text())
+                    expected = choice if choice is not None else (200, 80)
+                    assert resolved["scheduler"]["context_window_ms"] == expected[0]
+                    assert resolved["scheduler"]["barge_in_grace_ms"] == expected[1]
+                    socket.send_json({"type": "stop"})
+                    break
 
 
 def test_microphone_websocket_reaches_kyutai_and_continues_during_playback(tmp_path, monkeypatch):
@@ -250,7 +282,24 @@ def test_microphone_websocket_reaches_kyutai_and_continues_during_playback(tmp_p
                         socket.receive_json()
 
 
-def test_full_websocket_mock_flow_and_fresh_reconnect(tmp_path):
+def test_full_websocket_mock_flow_and_fresh_reconnect(tmp_path, monkeypatch):
+    from core.registry import build_specialists
+
+    prompts = []
+
+    def recording_specialists(*args):
+        models = build_specialists(*args)
+        original = models.llm.stream
+
+        async def stream(messages, gen_id, max_tokens):
+            prompts.append(messages)
+            async for text in original(messages, gen_id, max_tokens):
+                yield text
+
+        models.llm.stream = stream
+        return models
+
+    monkeypatch.setattr("ui.server.build_specialists", recording_specialists)
     config = Config.model_validate({"logging": {"trace_dir": tmp_path}})
     with TestClient(create_app(config)) as client:
         with client.websocket_connect("/ws") as socket:
@@ -275,6 +324,36 @@ def test_full_websocket_mock_flow_and_fresh_reconnect(tmp_path):
                     assert "tts_first_pcm_ms" in message["metrics"]
                     break
             assert packets > 0 and {"asr", "draft", "commit", "played_text"} <= kinds
+            # The same socket and engine remain alive after the fixture. The
+            # next request includes the first confirmed exchange in its prompt.
+            socket.send_json({"type": "next_scenario", "scenario": "basic"})
+            while True:
+                message = socket.receive_json()
+                assert message["type"] != "error", message
+                if message["type"] == "control" and message["action"] == "flush":
+                    socket.send_json({"type": "flushed", "gen_id": message["gen_id"]})
+                elif message["type"] == "audio":
+                    assert message["input_timing"]["start_sample"] >= 2400 * 24
+                    socket.send_json(
+                        {"type": "played", "gen_id": message["gen_id"], "seq": message["seq"]}
+                    )
+                elif message["type"] == "complete":
+                    assert [entry["role"] for entry in message["history"]] == [
+                        "user",
+                        "assistant",
+                        "user",
+                        "assistant",
+                    ]
+                    break
+            assert [message["role"] for message in prompts[-1]] == [
+                "system",
+                "user",
+                "assistant",
+                "user",
+            ]
+            assert prompts[-1][2]["content"] == "Four."
+            assert len(prompts) == 2
+            socket.send_json({"type": "stop"})
         # Finish disconnect teardown before starting another session.
         deadline = time.monotonic() + 2
         while client.get("/api/status").json()["busy"] and time.monotonic() < deadline:
@@ -282,6 +361,37 @@ def test_full_websocket_mock_flow_and_fresh_reconnect(tmp_path):
         with client.websocket_connect("/ws") as socket:
             socket.send_json({"type": "start", "mode": "scenario", "scenario": "not-available"})
             assert socket.receive_json()["type"] == "error"
+
+
+def test_latency_is_bound_to_original_input_even_when_new_speech_arrives():
+    metrics = LatencyMetrics()
+    timing = {"turn_id": 1, "start_ns": 1_000_000_000, "end_ns": 1_500_000_000}
+    events = [
+        {
+            "kind": "commit",
+            "observed_ns": 1_600_000_000,
+            "generation_id": 1,
+            "segment_id": 1,
+            "input_timing": timing,
+        },
+        {"kind": "capture", "observed_ns": 1_700_000_000, "user_active": True, "samples": 480},
+        {
+            "kind": "tts_first_pcm",
+            "observed_ns": 1_810_000_000,
+            "available_ns": 1_800_000_000,
+            "generation_id": 1,
+            "segment_id": 1,
+        },
+        {"kind": "played", "observed_ns": 1_900_000_000, "generation_id": 1},
+        {"kind": "played", "observed_ns": 2_000_000_000, "generation_id": 1},
+    ]
+    for event in events:
+        metrics.observe(event)
+    values = metrics.snapshot()
+    assert values["speech_end_to_tts_ms"]["latest"] == 300
+    assert values["speech_start_to_tts_ms"]["latest"] == 800
+    assert values["turn_to_playback_ack_ms"]["latest"] == 400
+    assert values["turn_to_playback_ack_ms"]["count"] == 1
 
 
 def test_mock_profile_rejects_fake_microphone_recognition(tmp_path):

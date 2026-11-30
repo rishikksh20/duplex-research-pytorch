@@ -21,6 +21,24 @@ class MockASR:
     async def start(self):
         pass
 
+    def schedule(self, events, offset):
+        """Replace an exhausted fixture for another turn in the same mock session."""
+        if self.index != len(self.script) or offset != self.received_samples:
+            raise ValueError("Previous scripted input must finish before scheduling another turn")
+        self.script = sorted(
+            (
+                {
+                    key: value + offset
+                    if key in {"at_sample", "start_sample", "end_sample"} and value is not None
+                    else value
+                    for key, value in event.items()
+                }
+                for event in events
+            ),
+            key=lambda event: event["at_sample"],
+        )
+        self.index = 0
+
     async def push(self, pcm: np.ndarray, capture_sample: int):
         if capture_sample != self.received_samples:
             raise ValueError("ASR capture sequence gap or duplicate")

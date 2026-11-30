@@ -3,91 +3,123 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark">
-  <title>ADSD · Streaming duplex lab</title>
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#f7f8fc">
+  <title>ADSD · Voice playground</title>
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
   <div class="shell">
-    <aside class="sidebar">
-      <a class="brand" href="/" aria-label="ADSD home"><span class="brand-mark">≋</span> ADSD <span class="brand-sub">PLAYGROUND</span></a>
-      <div class="section-label">EXPERIMENT</div>
-      <div class="nav-item"><span class="nav-icon">◉</span> Streaming duplex lab</div>
-      <div class="session-panel">
-        <div class="panel-heading">Session setup <span class="small-tag">STAGE 1</span></div>
-        <label for="source">Input source</label>
+    <aside class="sidebar" aria-label="Models and session settings">
+      <a class="brand" href="/" aria-label="ADSD home"><span class="brand-mark" aria-hidden="true">≋</span><span>ADSD<small>Voice playground</small></span></a>
+      <div class="sidebar-section">
+        <label for="source">Audio source</label>
         <select id="source"><option value="scenario">Scripted mock scenario</option><option value="microphone">Live microphone</option></select>
         <p id="input-help" class="hint"></p>
-        <label for="microphone-device">Microphone device</label>
+        <div id="scenario-field"><label for="scenario">Scenario</label><select id="scenario"><option value="basic">Basic question</option></select><button id="next-turn" class="quiet-button" hidden disabled>Next scripted turn</button></div>
+      </div>
+      <fieldset id="model-picker" class="model-picker" hidden>
+        <legend>Models</legend>
+        <div class="model-choice">
+          <label for="asr-choice">Speech recognition</label><select id="asr-choice"></select>
+          <div class="device-row"><label for="asr-device">Run on</label><select id="asr-device" aria-label="ASR device"></select></div>
+          <p id="asr-note" class="hint"></p>
+        </div>
+        <div class="model-choice">
+          <label for="llm-choice">Language model</label><select id="llm-choice"></select>
+          <div class="device-row"><label for="llm-device">Run on</label><select id="llm-device" aria-label="LLM device"></select></div>
+        </div>
+        <div class="model-choice">
+          <label for="tts-choice">Voice</label><select id="tts-choice"></select>
+          <div class="device-row"><label for="tts-device">Run on</label><select id="tts-device" aria-label="TTS device"></select></div>
+        </div>
+        <button id="prepare-models" class="quiet-button" type="button">Download / prepare</button>
+        <p id="model-setup-status" class="hint" role="status">Models download on first use and stay cached.</p>
+      </fieldset>
+      <details class="sidebar-settings">
+        <summary>Session settings</summary>
+        <label for="microphone-device">Microphone</label>
         <select id="microphone-device"><option value="">Default microphone</option></select>
-        <button id="check-microphone" class="mic-check">Check microphone</button>
-        <p id="microphone-check" class="hint" role="status">Local level check · no speech recognition or audio upload.</p>
-        <div id="scenario-field"><label for="scenario">Scenario</label><select id="scenario"><option value="basic">Basic question</option></select></div>
+        <button id="check-microphone" class="quiet-button">Check microphone</button>
+        <p id="microphone-check" class="hint" role="status">Local level check · no recognition or upload.</p>
         <label for="session-duration">Session limit</label>
         <select id="session-duration"><option value="0">Until Stop</option><option value="30">30-second test</option></select>
-        <label for="silence">Silence before response <output id="silence-value" for="silence">640 ms</output></label>
+        <label for="silence">Response silence <output id="silence-value" for="silence">640 ms</output></label>
         <input id="silence" type="range" min="160" max="2000" step="80" value="640">
-        <p class="hint">Deterministic rules control when drafting, speech and interruption happen.</p>
-        <button id="start" class="primary" disabled>Start session</button>
-        <div class="button-pair"><button id="interrupt" disabled>Interrupt output</button><button id="stop" class="danger" disabled>Stop</button></div>
-      </div>
-      <div class="model-panel">
-        <div class="section-label">CONFIGURED SPECIALISTS</div>
-        <div class="model"><span class="model-label">ASR</span><div id="asr-model">Loading profile…</div></div>
-        <div class="model"><span class="model-label">LLM</span><div id="llm-model">Loading profile…</div></div>
-        <div class="model"><span class="model-label">TTS</span><div id="tts-model">Loading profile…</div></div>
-      </div>
-      <div class="sidebar-foot"><span class="live-dot"></span> Local development<br><span>Frozen models · no policy training</span></div>
+        <p class="hint">A longer pause gives you more time to finish a thought.</p>
+        <label for="context-window">ASR context window <output id="context-window-value" for="context-window">160 ms</output></label>
+        <input id="context-window" type="range" min="0" max="1000" step="20" value="160">
+        <p class="hint">Groups incoming words before updating the answer. Current audio keeps playing.</p>
+        <label for="barge-in-grace">Interruption grace <output id="barge-in-grace-value" for="barge-in-grace">160 ms</output></label>
+        <input id="barge-in-grace" type="range" min="0" max="400" step="20" value="160">
+        <p class="hint">Lets brief overlaps pass before pausing. Set 0 for an immediate pause. A recognized stop cancels the current answer.</p>
+      </details>
+      <details class="sidebar-settings">
+        <summary>Model &amp; device details</summary>
+        <div class="model"><span>ASR</span><p id="asr-model">Loading profile…</p></div>
+        <div class="model"><span>LLM</span><p id="llm-model">Loading profile…</p></div>
+        <div class="model"><span>TTS</span><p id="tts-model">Loading profile…</p></div>
+        <p id="server-os" class="hint"></p><p id="browser-os" class="hint"></p>
+        <p id="platform-note" class="hint"></p>
+        <details id="setup-guide"><summary>Setup guide</summary><p class="hint"><a href="/setup" target="_blank" rel="noopener">Open setup guide</a></p><pre id="launch-command"></pre></details>
+      </details>
+      <div class="sidebar-foot"><span class="local-dot" aria-hidden="true"></span> Runs locally <span>·</span> Stage 1</div>
     </aside>
 
     <main>
-      <header><div><div class="eyebrow">CONVERSATION INFRASTRUCTURE</div><h1>Streaming duplex lab</h1><p>Listen, draft and speak. Inspect the flow before training.</p></div><span class="mode-pill">Streaming + rule-based</span></header>
+      <header class="page-header"><div><p class="eyebrow">LISTEN. THINK. SPEAK.</p><h1>A little room for conversation.</h1><p class="page-subtitle">Your voice and the assistant, in the same space.</p></div><div class="header-readout"><span id="profile" class="profile-label">Loading…</span><div class="latency-readout" title="Estimated from the end of detected user speech to first response audio. Includes ASR settling, turn rules, LLM and TTS. Stages overlap and do not add up to this total."><span>Speech end → first audio</span><strong id="e2e-latency">—</strong><small id="latency-onset">From speech onset: —</small><small id="latency-source">End-to-end latency · waiting</small><div class="latency-stages"><span title="Speech onset to first ASR word, server clock">ASR <b id="top-asr">—</b></span><span title="LLM request to first speakable text">LLM <b id="top-llm">—</b></span><span title="Committed phrase to first synthesized PCM">TTS <b id="top-tts">—</b></span></div></div></div></header>
       <div id="error" class="error" role="alert" hidden></div>
-      <section class="environment" aria-label="Environment and microphone setup">
-        <div><strong id="server-os">Detecting server OS…</strong><span id="browser-os"></span></div>
-        <p id="platform-note" class="hint"></p>
-        <details id="setup-guide"><summary>Real microphone setup and launch command</summary>
-          <p class="hint">Choose devices on the page, then Start. Missing models download automatically. <a href="/setup" target="_blank" rel="noopener">Open setup guide</a></p>
-          <pre id="launch-command"></pre>
-        </details>
+      <p id="mode-note" class="mode-note"></p>
+
+      <section class="hero-grid" aria-label="Session and assistant">
+        <article class="hero-card session-card" aria-labelledby="session-heading">
+          <div class="card-heading"><h2 id="session-heading">Your session</h2><span class="small-tag">Full duplex</span></div>
+          <div class="session-center"><time id="clock">00:00</time><div class="session-status"><span id="status-dot" class="status-dot" aria-hidden="true"></span><span id="status" role="status">Connecting…</span></div></div>
+          <div class="session-controls" role="group" aria-label="Session controls">
+            <div><button id="start" class="control-button start-button" aria-label="Start session" title="Start session" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 11 7-11 7z"/></svg></button><span>Start</span></div>
+            <div><button id="pause" class="control-button" aria-label="Pause assistant output" title="Pause assistant output; microphone keeps listening" aria-pressed="false" disabled><svg class="pause-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h4v14H7zm6 0h4v14h-4z"/></svg><svg class="resume-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 11 7-11 7z"/></svg></button><span id="pause-label">Pause</span></div>
+            <div><button id="stop" class="control-button stop-button" aria-label="Stop session" title="Stop session and release microphone" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg></button><span>Stop</span></div>
+          </div>
+          <p class="control-hint">Pause holds the assistant. Listening continues.</p>
+        </article>
+
+        <article id="assistant-visual" class="hero-card assistant-card" data-state="idle" aria-labelledby="assistant-heading">
+          <div class="card-heading"><h2 id="assistant-heading">Assistant</h2><span class="assistant-presence" aria-hidden="true"></span></div>
+          <div class="orb-scene" aria-hidden="true"><div class="orb-ring ring-one"></div><div class="orb-ring ring-two"></div><div class="voice-orb"><div class="orb-light"></div><div class="orb-bars"><i></i><i></i><i></i><i></i><i></i></div></div></div>
+          <div class="assistant-caption"><p id="assistant-state" role="status">Ready when you are</p><span id="assistant-hint">Start a session to begin.</span></div>
+        </article>
       </section>
-      <fieldset id="model-picker" hidden>
-        <legend>Choose models and devices</legend>
-        <div class="selector-grid">
-          <div><label for="asr-choice">Speech recognition</label><select id="asr-choice"></select>
-            <label class="device-label" for="asr-device">ASR device</label><select id="asr-device"></select></div>
-          <div><label for="llm-choice">Language model</label><select id="llm-choice"></select>
-            <label class="device-label" for="llm-device">LLM device</label><select id="llm-device"></select></div>
-          <div><label for="tts-choice">Speech output</label><select id="tts-choice"></select>
-            <label class="device-label" for="tts-device">TTS device</label><select id="tts-device"></select></div>
+
+      <section class="audio-section" aria-labelledby="audio-heading">
+        <div class="section-heading"><h2 id="audio-heading">The conversation</h2><span>Audio activity · last 8 seconds</span></div>
+        <p id="conversation-memory" class="hint conversation-memory">Conversation stays in this session until Stop.</p>
+        <div class="audio-tracks">
+          <div class="audio-track"><div class="track-label"><span class="channel-dot user-dot" aria-hidden="true"></span><strong>You</strong><span id="user-level" class="level-label">Quiet</span></div><canvas id="user-wave" aria-label="User audio activity over the last eight seconds"></canvas></div>
+          <div class="audio-track"><div class="track-label"><span class="channel-dot assistant-dot" aria-hidden="true"></span><strong>Assistant</strong><span id="assistant-level" class="level-label">Quiet</span></div><canvas id="assistant-wave" aria-label="Confirmed assistant playback activity over the last eight seconds"></canvas></div>
+          <div class="track-axis" aria-hidden="true"><span>−8s</span><span>−6s</span><span>−4s</span><span>−2s</span><span>Now</span></div>
         </div>
-        <button id="prepare-models" type="button">Download / prepare models</button>
-        <p id="model-setup-status" class="hint" role="status">First use downloads missing files. Future sessions reuse them.</p>
-        <p class="hint">Whisper recognizes phrases after a pause, or every 6 seconds during continuous speech. It has no Kyutai semantic VAD.</p>
-      </fieldset>
-      <section class="session-strip" aria-label="Session status"><div><span id="status-dot" class="status-dot"></span><strong id="status" role="status">Connecting to local server…</strong></div><span id="profile" class="profile-label">Checking profile</span><span id="clock">00:00</span></section>
-      <div id="mode-note" class="mode-note">The configured backend determines which inputs are available.</div>
-
-      <section class="metrics" aria-label="Latency measurements">
-        <article class="metric"><div>ASR first text</div><strong id="metric-asr">—</strong><p>From first captured frame</p></article>
-        <article class="metric"><div>LLM first text</div><strong id="metric-llm">—</strong><p>From draft request</p></article>
-        <article class="metric"><div>TTS first PCM</div><strong id="metric-tts">—</strong><p>From phrase commitment</p></article>
-        <article class="metric accent"><div>Response playback ACK</div><strong id="metric-playback">—</strong><p>From acoustic turn end · estimate</p></article>
+        <div class="transcripts">
+          <article class="transcript-block"><h3><span class="channel-dot user-dot" aria-hidden="true"></span>You said</h3><p id="transcript" class="stream-text placeholder">Your words will appear here.</p></article>
+          <article class="transcript-block"><h3><span class="channel-dot assistant-dot" aria-hidden="true"></span>Assistant said</h3><p id="played" class="stream-text placeholder">The assistant’s spoken words will appear here.</p></article>
+        </div>
       </section>
 
-      <section class="pipeline" aria-label="Live ASR to language model to speech pipeline">
-        <article class="stage"><div class="stage-head"><span class="stage-icon blue">A</span><h2>Speech recognition</h2><span id="asr-badge" class="state-tag">WAITING</span></div><div class="stage-body"><div class="field-label">USER TRANSCRIPT</div><p id="transcript" class="stream-text placeholder">Incoming words will appear here as ASR emits them.</p></div><div class="stage-foot"><span>Continuous capture</span><span id="mic-state">Inactive</span></div></article>
-        <article class="stage"><div class="stage-head"><span class="stage-icon purple">L</span><h2>Language model</h2><span id="llm-badge" class="state-tag">IDLE</span></div><div class="stage-body"><div class="field-label">SPECULATIVE DRAFT</div><p id="draft" class="stream-text placeholder">The LLM can draft before the response becomes audible.</p></div><div class="stage-foot"><span id="rule-action">Rule: waiting for input</span><span id="generation">gen 0</span></div></article>
-        <article class="stage"><div class="stage-head"><span class="stage-icon green">S</span><h2>Speech output</h2><span id="tts-badge" class="state-tag">IDLE</span></div><div class="stage-body"><div class="field-label">CONFIRMED PLAYED TEXT</div><p id="played" class="stream-text placeholder">Only browser-acknowledged complete phrases appear here.</p></div><div class="stage-foot"><span>Playback queue</span><span id="queue">0 ms</span></div></article>
-      </section>
-
-      <section class="signals" aria-label="Audio activity"><div class="signal-label"><span class="channel-dot user"></span><strong>User input</strong><span id="user-level">0.000 RMS</span></div><canvas id="user-wave" aria-label="Recent user audio energy"></canvas><div class="signal-label"><span class="channel-dot assistant"></span><strong>Assistant playback</strong><span id="assistant-level">0.000 RMS</span></div><canvas id="assistant-wave" aria-label="Recent played assistant audio energy"></canvas><div class="signal-caption">Recent energy from actual capture and acknowledged playback. Capture remains active during output.</div></section>
-
-      <section class="detail-grid">
-        <article class="events-panel"><div class="detail-heading"><h2>Event timeline</h2><span>Latest 100 events</span></div><ol id="events" class="event-list"><li class="empty">Start a session to inspect ASR, drafting, commitment and playback events.</li></ol></article>
-        <article class="latency-panel"><div class="detail-heading"><h2>Latency distribution</h2><span>This session</span></div><table><thead><tr><th>Measurement</th><th>p50</th><th>p95</th></tr></thead><tbody id="latency-table"><tr><td colspan="3" class="empty">Measurements appear as the pipeline runs.</td></tr></tbody></table><p class="hint">Server timings use a monotonic clock. Playback ACK includes the return network trip and estimates rendered audio; it is not physical loopback latency.</p><div id="trace" class="trace-path">Trace will be written under runs/</div></article>
-      </section>
-      <footer><span>80 ms rule clock · bounded buffers · generation-aware cancellation</span><button id="download" class="text-button" disabled>Download session summary</button></footer>
+      <details class="diagnostics">
+        <summary>Session details</summary>
+        <div class="diagnostics-body">
+          <p class="hint">Streaming duplex lab · detailed timing and rule observations.</p>
+          <div class="diagnostic-status"><span id="mic-state">Inactive</span><span id="asr-badge">WAITING</span><span id="llm-badge">IDLE</span><span id="tts-badge">IDLE</span><span id="generation">gen 0</span><span id="queue">0 ms</span></div>
+          <p id="rule-action" class="hint">Rule: waiting for input</p>
+          <h3>Private draft</h3><p id="draft" class="stream-text placeholder">Drafts are not spoken transcripts.</p>
+          <div class="metrics"><div>ASR first text<strong id="metric-asr">—</strong></div><div>LLM first text<strong id="metric-llm">—</strong></div><div>TTS first PCM<strong id="metric-tts">—</strong></div><div>Playback ACK<strong id="metric-playback">—</strong></div></div>
+          <table><thead><tr><th>Measurement</th><th>p50</th><th>p95</th></tr></thead><tbody id="latency-table"></tbody></table>
+          <p class="hint">Playback confirmation estimates device output timing. Mock tones do not measure speech quality.</p>
+          <h3>Recent events</h3><ol id="events" class="event-list"><li class="empty">Events appear during a session.</li></ol>
+          <div id="trace" class="trace-path">Trace will be written under runs/</div>
+          <div class="detail-actions"><button id="interrupt" class="quiet-button" disabled>Interrupt output</button><button id="download" class="quiet-button" disabled>Download session summary</button></div>
+        </div>
+      </details>
+      <footer>Always listening while the assistant speaks. <span>Use headphones for a clearer conversation.</span></footer>
     </main>
   </div>
   <script type="module" src="/static/app.js"></script>

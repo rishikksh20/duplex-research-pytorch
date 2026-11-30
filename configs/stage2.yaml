@@ -1,0 +1,18 @@
+# Synthetic algorithm feasibility profile; no conversational-quality claim.
+manifest: runs/stage2/data/manifest.json
+output: runs/stage2/sft
+objective: sft
+seed: 42
+device: cpu
+cpu_threads: 2
+hidden_size: 256
+layers: 2
+batch_size: 16
+epochs: 5
+learning_rate: 0.0003
+patience: 5
+window_weight: 0.5
+latency_weight: 0.0
+group_size: 8
+update_epochs: 2
+kl_weight: 0.02

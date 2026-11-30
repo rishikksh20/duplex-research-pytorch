@@ -2,6 +2,7 @@ import asyncio
 
 from core.config import LLMConfig
 from core.interfaces import Capabilities
+from core.policy.context import fit_conversation
 from core.utils.platforms import resolve_torch_dtype
 from core.utils.workers import StreamWorker
 
@@ -92,17 +93,23 @@ class HuggingFaceLLM:
                     if text:
                         publish(text)
 
-            inputs = self.tokenizer.apply_chat_template(
-                messages,
-                tokenize=True,
-                add_generation_prompt=True,
-                return_dict=True,
-                return_tensors="pt",
-                enable_thinking=self.config.enable_thinking,
-            ).to(self.model.device)
             max_new = min(max_tokens, self.config.max_new_tokens)
-            if inputs["input_ids"].shape[-1] + max_new > self.config.context:
-                raise ValueError("Context budget exceeded; shorten history or increase context")
+            inputs, report = fit_conversation(
+                messages,
+                lambda turns: self.tokenizer.apply_chat_template(
+                    turns,
+                    tokenize=True,
+                    add_generation_prompt=True,
+                    return_dict=True,
+                    return_tensors="pt",
+                    enable_thinking=self.config.enable_thinking,
+                ),
+                lambda inputs: inputs["input_ids"].shape[-1],
+                self.config.context,
+                max_new,
+            )
+            publish({"generation_id": gen_id, **report})
+            inputs = inputs.to(self.model.device)
             kwargs = dict(
                 max_new_tokens=max_new,
                 do_sample=self.config.temperature > 0,
@@ -117,7 +124,10 @@ class HuggingFaceLLM:
                 self.model.generate(**inputs, **kwargs)
 
         async for text in self.worker.stream(gen_id, produce):
-            yield text
+            if isinstance(text, dict):
+                self.context_report = text
+            else:
+                yield text
 
     async def cancel(self, gen_id):
         self.worker.cancel(gen_id)

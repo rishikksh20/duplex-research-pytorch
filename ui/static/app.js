@@ -1,17 +1,22 @@
 import { decodePCM, encodePCM, StreamingResampler } from "./audio-utils.js";
 import { browserOS, microphoneConstraints, microphoneError } from "./microphone.js";
 import { createPlaybackReceipt } from "./playback-acks.js";
+import { AudioTimeline } from "./audio-timeline.js";
+import { ResponseLatency } from "./latency.js";
+import { SessionHistory } from "./session-history.js";
 
 const $ = (id) => document.getElementById(id);
 const labels = { asr_first_partial_ms: "ASR first text", llm_first_text_ms: "LLM first text",
   tts_first_pcm_ms: "TTS first PCM", turn_to_playback_ack_ms: "Turn to playback ACK",
-  rule_compute_ms: "Rule compute", playback_gap_ms: "Within-phrase playback gap" };
+  rule_compute_ms: "Rule compute", playback_gap_ms: "Within-phrase playback gap",
+  speech_end_to_tts_ms: "Speech end → first TTS PCM (server)",
+  speech_start_to_tts_ms: "Speech onset → first TTS PCM (server)" };
 const scenarioNames = { basic: "Basic question", correction: "Correction during output",
   backchannel: "Listener acknowledgement", hesitation: "Pause within a thought" };
 let profile, socket, context, playbackNode, captureNode, mediaStream, microphoneSource, mutedSink;
 let generation = 0, microphoneSequence = 0, microphoneSample = 0;
 let startedAt = 0, clockTimer, running = false, latestMetrics = {}, eventOrigin = null;
-let currentDraft = "", currentDraftGeneration = null, lastTranscript = "";
+let currentDraft = "", currentDraftGeneration = null;
 let resampler, pendingAcks = new Map();
 let checkingMicrophone = false, audioEpoch = 0;
 let sessionTimer;
@@ -19,7 +24,11 @@ let separateConsumption = false;
 let lastPlaybackAck = Promise.resolve();
 let modelOptions, preparedId, preparedModels, preparing = false, initialModels;
 const components = ["asr", "llm", "tts"];
-const levels = { user: Array(100).fill(0), assistant: Array(100).fill(0) };
+const timelines = { user: new AudioTimeline(), assistant: new AudioTimeline() };
+let visualFrame = null, timelineTime = performance.now();
+let sessionReady = false, outputPaused = false, requestedOutputPause = null;
+let scenarioComplete = false, promptContext = {}, renderedHistory = -1, renderedPending = "";
+const responseLatency = new ResponseLatency(), sessionHistory = new SessionHistory();
 
 function status(message, active = false) {
   $("status").textContent = message;
@@ -49,8 +58,16 @@ function updateControls() {
   $("start").disabled = busy || !profile || unavailable || (microphone && !profile.microphone_available);
   $("stop").disabled = !busy;
   $("interrupt").disabled = !running || socket?.readyState !== WebSocket.OPEN;
+  $("pause").disabled = !sessionReady || requestedOutputPause !== null;
+  $("pause").setAttribute("aria-pressed", String(outputPaused));
+  $("pause").setAttribute("aria-label", outputPaused ? "Resume assistant output" : "Pause assistant output");
+  $("pause").title = outputPaused ? "Resume assistant output" : "Pause assistant output; microphone keeps listening";
+  $("pause-label").textContent = outputPaused ? "Resume" : "Pause";
   $("check-microphone").disabled = busy || !profile;
-  for (const id of ["source", "scenario", "silence", "microphone-device", "session-duration"]) $(id).disabled = busy;
+  for (const id of ["source", "scenario", "silence", "context-window", "barge-in-grace", "microphone-device", "session-duration"]) $(id).disabled = busy;
+  $("next-turn").hidden = !running || microphone;
+  $("next-turn").disabled = !sessionReady || !scenarioComplete;
+  if (running && !microphone && scenarioComplete) $("scenario").disabled = false;
   for (const name of components) for (const suffix of ["choice", "device"]) $(`${name}-${suffix}`).disabled = busy;
   if (modelOptions) for (const name of components) for (const option of $(`${name}-device`).options) {
     const supported = supportsDevice(name, option.value);
@@ -60,8 +77,12 @@ function updateControls() {
   $("prepare-models").disabled = busy || unavailable;
   $("model-picker").hidden = !profile?.interactive || !microphone;
   $("scenario-field").hidden = $("source").value !== "scenario";
-  $("input-help").textContent = microphone ? profile?.microphone_reason || "Loading profile…"
-    : "Scripted input. Use Check microphone to test your input device locally.";
+  $("input-help").textContent = microphone ? profile?.microphone_available
+    ? "Uses your selected local models." : profile?.microphone_reason || "Loading profile…"
+    : "Scripted text and tones, without model downloads.";
+  if (profile?.interactive) $("asr-note").textContent = $("asr-choice").value === "nemotron-0.6b"
+    ? "Streaming words · no semantic VAD or word alignment."
+    : "Phrase buffered · no semantic VAD or word alignment.";
 }
 
 function modelSelection() {
@@ -108,7 +129,7 @@ async function setupModelPicker() {
     };
     choice.addEventListener("change", changed); device.addEventListener("change", changed);
   }
-  $("model-setup-status").textContent = modelOptions.note;
+  $("model-setup-status").textContent = "Models download on first use and stay cached.";
 }
 async function prepareModels(epoch) {
   if (preparedId) { profile.models = preparedModels; showModels(); return; }
@@ -133,29 +154,74 @@ async function prepareModels(epoch) {
   } finally { preparing = false; updateControls(); }
 }
 function drawWave(channel, level) {
-  levels[channel].push(Math.min(1, level * 5));
-  levels[channel].shift();
+  timelines[channel].observe(level, performance.now());
+  $(`${channel}-level`).textContent = level > 0.004 ? "Active" : "Quiet";
+}
+function paintWave(channel, now) {
   const canvas = $(`${channel}-wave`), scale = window.devicePixelRatio || 1;
   const width = canvas.clientWidth, height = canvas.clientHeight;
+  if (!width || !height) return;
   canvas.width = Math.round(width * scale); canvas.height = Math.round(height * scale);
   const ctx = canvas.getContext("2d");
   ctx.scale(scale, scale); ctx.clearRect(0, 0, width, height);
-  ctx.strokeStyle = "#26364b"; ctx.beginPath(); ctx.moveTo(0, height/2);
-  ctx.lineTo(width, height/2); ctx.stroke();
-  ctx.fillStyle = channel === "user" ? "#82b7ff" : "#71dfc7";
-  const step = width / levels[channel].length;
-  levels[channel].forEach((value, i) => {
-    const bar = Math.max(1, value * height * 0.95);
-    ctx.fillRect(i * step, (height-bar)/2, Math.max(1, step-2), bar);
+  ctx.strokeStyle = "#f0edf5"; ctx.lineWidth = 1;
+  for (let i = 0; i < 5; i++) {
+    const x = .5 + (width - 1) * i / 4;
+    ctx.beginPath(); ctx.moveTo(x, 5); ctx.lineTo(x, height - 5); ctx.stroke();
+  }
+  ctx.beginPath(); ctx.moveTo(0, height/2); ctx.lineTo(width, height/2); ctx.stroke();
+  ctx.fillStyle = channel === "user" ? "#88a5c8" : "#b29bd9";
+  const values = timelines[channel].values(now), step = width / values.length;
+  values.forEach((value, i) => {
+    const bar = Math.max(2, Math.min(1, value * 5) * (height - 12));
+    ctx.beginPath();
+    ctx.roundRect(i * step, (height-bar)/2, Math.max(1, step-2), bar, 1.5);
+    ctx.fill();
   });
-  $(`${channel}-level`).textContent = `${level.toFixed(3)} RMS`;
+}
+function renderActivity(now = timelineTime) {
+  timelineTime = now;
+  paintWave("user", now); paintWave("assistant", now);
+}
+function animateActivity() {
+  if (visualFrame !== null) return;
+  const frame = (now) => {
+    visualFrame = null;
+    renderActivity(now);
+    if (running || checkingMicrophone) visualFrame = requestAnimationFrame(frame);
+  };
+  visualFrame = requestAnimationFrame(frame);
+}
+function assistantVisual(state = "idle", hint) {
+  const captions = { idle: ["Ready when you are", "Start a session to begin."],
+    listening: ["Listening", "Take your time. I’m here."],
+    thinking: ["Putting a thought together", "Preparing a response."],
+    speaking: ["Speaking", "You can still speak or interrupt."],
+    paused: ["Taking a pause", "Listening continues while the assistant waits."] };
+  if ($("assistant-visual").dataset.state !== state) $("assistant-visual").dataset.state = state;
+  if ($("assistant-state").textContent !== captions[state][0]) $("assistant-state").textContent = captions[state][0];
+  const description = hint || captions[state][1];
+  if ($("assistant-hint").textContent !== description) $("assistant-hint").textContent = description;
 }
 function formatMs(value) { return `${value.toFixed(value >= 100 ? 0 : 1)} ms`; }
+function showEndToEnd() {
+  const client = responseLatency.latest, backend = latestMetrics.speech_end_to_tts_ms;
+  const value = client?.end_to_audio_ms ?? backend?.latest;
+  $("e2e-latency").textContent = value === undefined ? "—" : formatMs(value);
+  $("latency-source").textContent = client ? "Browser audio received · estimate"
+    : backend ? "Server TTS ready · estimate" : "End-to-end latency · waiting";
+  const onset = client ? client.start_to_audio_ms : latestMetrics.speech_start_to_tts_ms?.latest;
+  $("latency-onset").textContent = `From speech onset: ${onset == null ? "—" : formatMs(onset)}`;
+  $("e2e-latency").title = client?.start_to_audio_ms != null
+    ? `From speech onset: ${formatMs(client.start_to_audio_ms)}. Main value starts at speech end. Device playback latency is additional.`
+    : "From detected speech end. Device playback latency is additional.";
+}
 function updateMetrics(metrics) {
   latestMetrics = metrics;
   for (const [key, id] of [["asr_first_partial_ms", "asr"], ["llm_first_text_ms", "llm"],
     ["tts_first_pcm_ms", "tts"], ["turn_to_playback_ack_ms", "playback"]]) {
     $(`metric-${id}`).textContent = metrics[key] ? formatMs(metrics[key].latest) : "—";
+    if (id !== "playback") $(`top-${id}`).textContent = metrics[key] ? formatMs(metrics[key].latest) : "—";
   }
   const body = $("latency-table"); body.replaceChildren();
   for (const [key, metric] of Object.entries(metrics)) {
@@ -166,10 +232,29 @@ function updateMetrics(metrics) {
     body.append(row);
   }
   $("download").disabled = !Object.keys(metrics).length;
+  showEndToEnd();
 }
-function showHistory(history) {
+function showHistory(history, pendingUser = "") {
+  sessionHistory.merge(history);
+  if (renderedHistory === sessionHistory.version && renderedPending === pendingUser) return;
+  renderedHistory = sessionHistory.version; renderedPending = pendingUser;
+  history = sessionHistory.ordered();
+  const user = history.filter((entry) => entry.role === "user" && entry.content).map((entry) => entry.content);
+  if (pendingUser) user.push(pendingUser);
+  if (user.length) text("transcript", user.join("\n\n"));
   const played = history.filter((entry) => entry.role === "assistant" && !entry.interrupted && entry.content).map((entry) => entry.content);
   if (played.length) text("played", played.join(" "));
+}
+function showMemory(report) {
+  promptContext = report || {};
+  const trimmed = promptContext.omitted_messages || promptContext.history_evicted;
+  $("conversation-memory").textContent = sessionHistory.omitted
+    ? "Recent transcript shown; the full session is saved in the local trace. The LLM uses recent context."
+    : trimmed ? "Session transcript retained. Older turns are outside the LLM’s context window."
+    : "Session context active · past conversation accompanies each request. Stop ends the session.";
+  $("conversation-memory").title = promptContext.input_tokens
+    ? `${promptContext.input_tokens} prompt tokens + ${promptContext.reserved_output_tokens} reserved for the reply / ${promptContext.context_tokens} tokens. Only confirmed complete assistant speech enters the prompt.`
+    : "Only confirmed complete assistant speech enters the prompt. Interrupted partial speech remains metadata in the trace.";
 }
 function eventDetail(event) {
   if (event.kind === "asr") return event.event.text || event.event.kind;
@@ -193,10 +278,6 @@ function appendEvent(event) {
     if (currentDraftGeneration !== event.generation_id) currentDraft = "";
     currentDraftGeneration = event.generation_id;
     currentDraft += event.text; text("draft", currentDraft);
-  } else if (event.kind === "asr" && event.event.kind === "word") {
-    lastTranscript = `${lastTranscript} ${event.event.text}`.trim(); text("transcript", lastTranscript);
-  } else if (event.kind === "response_complete") {
-    lastTranscript = "";
   } else if (event.kind === "action") {
     $("rule-action").textContent = `Rule: ${event.floor} / ${event.generation} / ${event.emission}`;
   } else if (event.kind === "model_ready" && ["asr", "llm", "tts"].includes(event.provider)) {
@@ -210,14 +291,23 @@ function appendEvent(event) {
 }
 function snapshot(message) {
   const state = message.state;
-  if (state.transcript) text("transcript", state.transcript);
+  const wasPaused = outputPaused;
+  outputPaused = state.output_paused === true;
+  if (requestedOutputPause === outputPaused) requestedOutputPause = null;
+  if (wasPaused !== outputPaused) status(outputPaused ? "Assistant paused · still listening"
+    : $("source").value === "microphone" ? "Listening · speak naturally" : "Running scripted scenario", true);
   $("generation").textContent = `gen ${state.gen_id}`;
   $("queue").textContent = `${state.queued_ms} ms`;
   $("asr-badge").textContent = running ? state.waiting_for_asr ? "RECOGNIZING" : "STREAMING" : "WAITING";
   $("llm-badge").textContent = state.generating ? "DRAFTING" : "IDLE";
-  $("tts-badge").textContent = state.paused ? "PAUSED" : state.playing ? "PLAYING" : "IDLE";
-  showHistory(state.history); updateMetrics(message.metrics);
-  drawWave("user", state.user_rms); drawWave("assistant", state.assistant_rms);
+  $("tts-badge").textContent = outputPaused || state.paused ? "PAUSED" : state.playing ? "PLAYING" : "IDLE";
+  assistantVisual(outputPaused || state.paused ? "paused" : state.playing && state.assistant_rms > .001
+    ? "speaking" : state.generating ? "thinking" : "listening",
+    state.waiting_for_asr ? "Listening for your correction." : undefined);
+  showHistory(state.history, state.pending_user_text); updateMetrics(message.metrics);
+  showMemory(state.prompt_context);
+  drawWave("user", state.user_rms); drawWave("assistant", state.playing ? state.assistant_rms : 0);
+  updateControls();
 }
 
 function acknowledgeRendered(message) {
@@ -306,6 +396,7 @@ async function prepareAudio(microphone, epoch) {
         showError("Microphone transport is overloaded; session stopped instead of dropping frames.");
         stopSession(); return;
       }
+      responseLatency.capture(microphoneSample, data.length, context.sampleRate, performance.now());
       send({ type: "mic", version: 1, seq: microphoneSequence++, capture_sample: microphoneSample,
         pcm: encodePCM(data) });
       microphoneSample += data.length;
@@ -326,6 +417,11 @@ async function cleanupAudio() {
   const closingContext = context;
   context = null; microphoneSource = captureNode = mutedSink = playbackNode = mediaStream = null;
   clearInterval(clockTimer); clearTimeout(sessionTimer); running = checkingMicrophone = preparing = false;
+  sessionReady = outputPaused = false; requestedOutputPause = null;
+  scenarioComplete = false;
+  if (visualFrame !== null) cancelAnimationFrame(visualFrame);
+  visualFrame = null;
+  renderActivity(performance.now()); assistantVisual();
   $("mic-state").textContent = "Inactive";
   $("asr-badge").textContent = "STOPPED";
   $("llm-badge").textContent = $("tts-badge").textContent = "IDLE";
@@ -337,6 +433,7 @@ async function cleanupAudio() {
 async function checkMicrophone() {
   $("error").hidden = true;
   checkingMicrophone = true;
+  animateActivity();
   const epoch = ++audioEpoch;
   updateControls(); status("Requesting microphone access…");
   try {
@@ -355,13 +452,18 @@ async function checkMicrophone() {
 async function startSession() {
   $("error").hidden = true; running = true; updateControls();
   const epoch = ++audioEpoch;
-  currentDraft = ""; currentDraftGeneration = null; lastTranscript = "";
+  sessionReady = outputPaused = false; requestedOutputPause = null;
+  currentDraft = ""; currentDraftGeneration = null;
+  responseLatency.reset(); sessionHistory.reset();
+  scenarioComplete = false; renderedHistory = -1; renderedPending = ""; promptContext = {};
+  $("conversation-memory").textContent = "Conversation stays in this session until Stop.";
+  timelines.user.reset(); timelines.assistant.reset(); animateActivity();
   latestMetrics = {}; pendingAcks.clear(); generation = 0;
   microphoneSequence = microphoneSample = 0; eventOrigin = null;
   $("events").replaceChildren(); $("clock").textContent = "00:00";
-  text("transcript", "Waiting for streaming ASR…", true);
+  text("transcript", "Your words will appear here.", true);
   text("draft", "Waiting for a meaningful transcript…", true);
-  text("played", "Waiting for acknowledged playback…", true);
+  text("played", "The assistant’s spoken words will appear here.", true);
   updateMetrics({}); status("Preparing browser audio…");
   try {
     const microphone = $("source").value === "microphone";
@@ -378,6 +480,8 @@ async function startSession() {
     socket.onopen = () => { updateControls(); send({ type: "start", version: 1, mode: $("source").value,
       scenario: $("scenario").value, sample_rate: context.sampleRate,
       silence_ms: Number($("silence").value),
+      context_window_ms: Number($("context-window").value),
+      barge_in_grace_ms: Number($("barge-in-grace").value),
       prepared_id: profile.interactive && microphone ? preparedId : null }); };
     socket.onmessage = ({ data }) => {
       if (epoch !== audioEpoch) return;
@@ -385,10 +489,11 @@ async function startSession() {
         const message = JSON.parse(data);
         if (message.type === "status") status(message.message);
         else if (message.type === "ready") {
+          sessionReady = true; updateControls(); assistantVisual("listening");
           separateConsumption = message.playback_consumption === true;
           if (profile.interactive) {
             profile.mode = microphone ? "real" : "mock";
-            $("profile").textContent = microphone ? "LOCAL REAL MODELS" : "MOCK · SCRIPTED TEXT + TONES";
+            $("profile").textContent = microphone ? "Local models" : "Mock · text + tones";
           }
           startedAt = performance.now();
           status(microphone ? "Listening · speak naturally" : "Running scripted scenario", true);
@@ -403,15 +508,19 @@ async function startSession() {
           }, 250);
         } else if (message.type === "audio") {
           if (message.gen_id !== generation) return;
+          if (responseLatency.receive(message, performance.now())) showEndToEnd();
           const pcm = resampler.process(decodePCM(message.pcm), message.last);
           playbackNode.port.postMessage({ ...message, pcm }, [pcm.buffer]);
         } else if (message.type === "control") {
           if (message.action === "flush") { generation = message.gen_id; resampler.reset(); }
           playbackNode.port.postMessage(message);
         } else if (message.type === "snapshot") snapshot(message);
+        else if (message.type === "conversation") sessionHistory.merge([message.entry]);
         else if (message.type === "event") appendEvent(message.event);
         else if (message.type === "complete") {
-          showHistory(message.history); updateMetrics(message.metrics); status("Scenario complete");
+          scenarioComplete = true;
+          showHistory(message.history); updateMetrics(message.metrics);
+          status("Turn complete · choose another or Stop", true); updateControls();
           $("trace").textContent = message.trace;
         } else if (message.type === "error") {
           if (profile.interactive && microphone) preparedId = null;
@@ -425,7 +534,7 @@ async function startSession() {
     socket.onclose = async () => {
       if (epoch !== audioEpoch) return;
       if (!$("error").hidden) status("Session failed");
-      else if ($("status").textContent !== "Scenario complete") status("Session stopped");
+      else status("Session stopped");
       await cleanupAudio();
     };
   } catch (error) {
@@ -442,6 +551,11 @@ function stopSession() {
 }
 
 $("start").addEventListener("click", startSession);
+$("next-turn").addEventListener("click", () => {
+  if (!scenarioComplete || !sessionReady) return;
+  scenarioComplete = false; updateControls(); status("Running scripted turn", true);
+  send({type: "next_scenario", scenario: $("scenario").value});
+});
 $("prepare-models").addEventListener("click", async () => {
   $("error").hidden = true;
   const epoch = ++audioEpoch;
@@ -450,17 +564,33 @@ $("prepare-models").addEventListener("click", async () => {
 });
 $("check-microphone").addEventListener("click", checkMicrophone);
 $("stop").addEventListener("click", stopSession);
+$("pause").addEventListener("click", () => {
+  if (!sessionReady || requestedOutputPause !== null) return;
+  requestedOutputPause = !outputPaused;
+  send({ type: requestedOutputPause ? "pause" : "resume" });
+  updateControls();
+});
 $("interrupt").addEventListener("click", () => send({ type: "interrupt" }));
 $("source").addEventListener("change", updateControls);
 $("silence").addEventListener("input", () => { $("silence-value").textContent = `${$("silence").value} ms`; });
+for (const id of ["context-window", "barge-in-grace"]) {
+  $(id).addEventListener("input", () => {
+    $(`${id}-value`).textContent = `${$(id).value} ms`;
+    try { localStorage.setItem(`duplex-${id}`, $(id).value); } catch { /* Storage is optional. */ }
+  });
+}
 $("download").addEventListener("click", () => {
   const blob = new Blob([JSON.stringify({ mode: profile.mode, models: profile.models, metrics: latestMetrics,
-    trace: $("trace").textContent, note: "Playback ACK is a client rendering estimate including return network time." }, null, 2)],
+    audio_receipt_latency: responseLatency.latest, prompt_context: promptContext,
+    conversation: sessionHistory.ordered(), older_display_entries: sessionHistory.omitted,
+    trace: $("trace").textContent,
+    note: "Browser audio receipt is estimated from capture-frame timestamps, not physical speaker output. Playback ACK includes return network time. The full conversation journal is in the local trace." }, null, 2)],
     { type: "application/json" });
   const link = document.createElement("a"); link.href = URL.createObjectURL(blob);
   link.download = "duplex-session.json"; link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 });
 window.addEventListener("pagehide", () => { send({ type: "stop" }); socket?.close(); cleanupAudio(); });
+window.addEventListener("resize", () => renderActivity());
 
 try {
   const response = await fetch("/api/status");
@@ -487,15 +617,23 @@ try {
   $("scenario").value = "basic";
   $("silence").value = profile.silence_ms;
   $("silence-value").textContent = `${profile.silence_ms} ms`;
-  $("profile").textContent = profile.interactive ? "SELECT MODELS AND DEVICES" : profile.mode === "mock" ? "MOCK · SCRIPTED TEXT + TONES"
-    : profile.mode === "mixed" ? "MIXED · SOME MOCK SPECIALISTS" : "CONFIGURED REAL SPECIALISTS";
+  for (const [id, key, maximum] of [["context-window", "context_window_ms", 1000], ["barge-in-grace", "barge_in_grace_ms", 400]]) {
+    let saved;
+    try { saved = localStorage.getItem(`duplex-${id}`); } catch { saved = null; }
+    const value = saved === null ? profile[key] ?? 160 : Number(saved);
+    $(id).value = Number.isFinite(value) && value >= 0 && value <= maximum ? value : profile[key] ?? 160;
+    $(`${id}-value`).textContent = `${$(id).value} ms`;
+  }
+  $("profile").textContent = profile.interactive ? "Local models" : profile.mode === "mock" ? "Mock · text + tones"
+    : profile.mode === "mixed" ? "Mixed · includes mocks" : "Local models";
   $("mode-note").textContent = profile.interactive
-    ? "Live microphone uses your selected local models with no ASR API key or worker. Scripted scenarios use mock text and tones. Headphones help prevent speaker feedback."
+    ? ""
     : profile.mode === "mock"
-    ? "Mock mode uses scripted ASR text and tone output. It tests streaming, cancellation and timing without downloading weights; it does not test speech recognition or voice quality."
+    ? "Mock scenario · scripted words and tones, not recognized or synthesized speech."
     : profile.mode === "mixed"
       ? "This profile mixes real and mock specialists. Check the model labels before interpreting timings or speech output."
-      : "Live microphone mode uses the server’s configured ASR, LLM and TTS. Browser echo cancellation is best effort; headphones are recommended for reliable interruption tests.";
+      : "";
   status("Ready to start"); updateControls();
 } catch (error) { showError(error); status("Server unavailable"); }
 drawWave("user", 0); drawWave("assistant", 0);
+renderActivity(performance.now());

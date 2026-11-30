@@ -13,11 +13,59 @@ From the repository root, on Linux or Apple Silicon:
 uv run --extra ui --extra models --extra mlx python inference.py --ui
 ```
 
-Open **http://127.0.0.1:8765**. Choose each model's device on the page and click
-**Start session**, or **Download / prepare models** to cache files before using
+Open **http://127.0.0.1:8765**. Choose models and devices in the sidebar and click
+the **Start** play button, or **Download / prepare** to cache files before using
 the microphone. No `resolved-*.yaml`, API key or separate ASR server is required.
 Unavailable devices are disabled; a saved device that becomes unavailable must
 be changed explicitly. Device choices are remembered by this browser.
+
+The light workspace has two square cards: session controls and an assistant
+animation that responds to confirmed playback activity. Two eight-second audio
+activity tracks sit below them, followed by the recognized user transcript and
+the assistant's complete, confirmed spoken phrases. The tracks show observed
+energy, not saved recordings. Scripted scenarios remain labelled as mock tones.
+
+**Pause** holds assistant output and changes to **Resume**. Microphone capture
+and recognition continue during that hold. Resume first reconciles any new
+recognized speech before releasing queued audio, so a correction cannot resume
+an obsolete answer. **Stop** ends the session and releases audio resources.
+Microphone checks and the silence/session-limit controls are under **Session
+settings** in the sidebar. Draft text, events, timings, and summary download are
+available in the collapsed **Session details** section.
+
+### Adjust conversational timing
+
+Under **Session settings**, two independent controls default to **160 ms**:
+
+- **ASR context window** groups recently observed words before starting or
+  revising an LLM draft. It does not sleep on the capture/playback loop or
+  suspend existing TTS. Ongoing word arrivals are capped at a collection wait of
+  `max(640 ms, selected window)` to avoid starving speculative preparation.
+  The separate 240 ms request debounce and response-silence/ASR-tail gates still
+  apply. Set the window to 0 to disable collection delay.
+- **Interruption grace** lets a brief acoustic overlap pass while current audio
+  continues. Sustained speech pauses output after the selected grace interval,
+  preserving the original onset's sample boundary for delayed ASR. Set 0 to
+  disable the grace. Normal browser pause/resume transitions use a 40 ms gain
+  ramp; a recognized explicit cancellation and the Stop button flush without
+  waiting for that ramp or the text window.
+
+These choices are remembered in this browser and apply on the next Start.
+During an active session they are locked with the other session settings.
+They are tuning parameters, not guarantees of human-like behavior or measured
+word/response latency. ASR latency and queued device audio remain separate.
+
+The controller distinguishes a narrow leading spoken cancellation from a
+replacement request. For example, the raw transcript
+`stop thermodynamics explain motion` stays unchanged in history and traces,
+while the LLM context receives `stop thermodynamics. explain motion`. A bare
+stop cancels the current answer without requesting an empty LLM response;
+recognition remains active, and a later replacement request can still proceed.
+Incomplete prefixes such as `stop thermodynamics explain` are held while the
+user is speaking. Negated stops and ordinary phrases such as `explain stopping
+distance` remain ordinary requests. This is a small English rule set, not a
+general punctuation-restoration model or semantic VAD. Diagnostics record raw
+and derived utterances plus actual context-collection wait times.
 
 | Component | CPU / NVIDIA CUDA | MLX on Apple Silicon |
 |---|---|---|
@@ -429,7 +477,7 @@ After changing `uv.lock`, regenerate existing asset manifests before real runs.
 | Rule compute | Server rule-tick computation; displayed with session p50/p95 |
 | Within-phrase playback gap | Gap between consecutive packets' browser render frames in the same phrase; intentional pauses and phrase boundaries are excluded |
 
-Top cards show the latest sample; the distribution table shows p50/p95 of up to
+Timing cards inside **Session details** show the latest sample; the distribution table shows p50/p95 of up to
 256 samples per measurement. Server intervals use a monotonic clock. The browser
 uses AudioContext output timestamps where available, with a latency estimate
 fallback, to send ACKs after the reported render boundary. Playback ACK timing
@@ -473,7 +521,9 @@ CUDA/MLX allocator blocks; driver/context memory may remain in the process.
 
 ### Interruptions and corrected questions
 
-When speech interrupts an answer, queued playback pauses immediately. An acoustic
+When speech interrupts an answer, sustained activity pauses playback after the
+configured interruption grace (160 ms by default), with a 40 ms gain fade.
+Brief overlaps can pass without a pause; a recognized stop cancels immediately. An acoustic
 takeover timeout cancels stale output and **waits for new recognized text**;
 it does not regenerate the previous query. Once ASR supplies the correction,
 the controller cancels any outdated response and drafts against the updated
@@ -502,6 +552,52 @@ model failures and cross-origin browser WebSocket requests fail explicitly.
 information and setup guidance for the demo, never secrets. Its microphone flag
 means the configured ASR accepts capture, not that weights, auth or hardware have
 already been validated. `/setup` serves this guide without loading model weights.
+
+### Latency and session context
+
+The top right of the conversation workspace shows **Speech end → first audio**,
+with speech-onset latency and ASR/LLM/TTS stage timings underneath. In microphone
+mode the main measurement uses a single browser clock: capture-frame arrival
+timestamps, mapped through the input sample-rate conversion, to receipt of the
+first audio packet for that response. It includes transport, recognition,
+context settling, floor rules, generation, synthesis and packetization. Capture
+delivery and acoustic activity detection make it an estimate; it is not a
+physical microphone-to-speaker measurement. Device playback latency is additional.
+Stages overlap and their latest values need not belong to the same turn, so they
+must not be added together. No raw audio is retained for this display.
+
+Before a browser measurement is available, and in scripted mode, the readout says
+**Server TTS ready · estimate**. That measurement uses the server's input-frame
+availability and first TTS PCM timestamps, excluding outbound transport, browser
+queues and device playback. Each response freezes its original input timing;
+later user speech cannot change an older response's latency. Speech onset uses
+the existing energy detector, not word alignment or semantic VAD. Initial silence
+is excluded from the ASR first-word metric on each detected input turn.
+
+A session stays open until **Stop**, including after a scripted fixture finishes.
+Use **Next scripted turn** to run another fixture on the same engine and history.
+Live microphone sessions continue accepting follow-ups without a restart. The
+default session limit is Until Stop; selecting the optional 30-second test still
+ends a session automatically. Pause holds assistant output and retains context.
+
+Every LLM request includes the system instructions, prior user speech, confirmed
+complete assistant phrases and the latest request. Drafts and unheard text never
+become assistant dialogue. Stable history IDs reconcile late playback and
+punctuation updates; `conversation` events in `events.jsonl` form an append-only
+session journal (latest event per entry ID wins; order by generation, then ID).
+The session summary also contains the displayed conversation and prompt-budget
+information. Starting a new session creates fresh history and fresh model state.
+
+Long conversations have explicit limits. The runtime retains 64 recent history
+entries; the browser retains up to 2,048 entries / 1 MiB of text. The complete
+journal remains in the local trace. Hugging Face and MLX use their actual chat
+templates to fit the configured context limit, reserve the requested output
+tokens and remove whole oldest exchanges only when necessary. The system and
+latest request are always retained; an oversized latest request fails explicitly.
+The UI reports when older context is excluded. There is no extra summarizer call
+or cross-request hybrid-cache reuse; audio processing and playback continue
+independently of prompt preparation. These limits trade unlimited model recall
+for predictable memory use and request latency.
 
 ## Checks
 
