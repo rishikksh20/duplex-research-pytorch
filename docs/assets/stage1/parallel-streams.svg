@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="775" viewBox="0 0 1600 775" role="img" aria-labelledby="title">
+<title id="title">Overlapping input, recognition, preparation, and output</title>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#afbed2"/></marker></defs>
+<rect width="1600" height="775" rx="20" fill="#101827"/>
+<g font-family="DejaVu Sans,Arial,sans-serif">
+<text x="36" y="42" font-size="18" fill="#6cddbb" font-weight="700">FULL DUPLEX / ONE CONVERSATION, PARALLEL STREAMS</text>
+<text x="36" y="89" font-size="32" fill="#edf3fb" font-weight="700">Listen continuously; prepare early; interrupt obsolete speech</text>
+<text x="36" y="129" font-size="20" fill="#afbed2">Recognition follows captured audio. A pause can precede recognized correction words.</text>
+<text x="36" y="237" font-size="20" fill="#edf3fb" font-weight="700">User audio</text>
+<rect x="260" y="210" width="1304" height="50" rx="10" fill="#19263a"/>
+<text x="36" y="337" font-size="20" fill="#edf3fb" font-weight="700">Recognized words</text>
+<rect x="260" y="310" width="1304" height="50" rx="10" fill="#19263a"/>
+<text x="36" y="437" font-size="20" fill="#edf3fb" font-weight="700">Private draft</text>
+<rect x="260" y="410" width="1304" height="50" rx="10" fill="#19263a"/>
+<text x="36" y="537" font-size="20" fill="#edf3fb" font-weight="700">Spoken output</text>
+<rect x="260" y="510" width="1304" height="50" rx="10" fill="#19263a"/>
+<text x="36" y="637" font-size="20" fill="#edf3fb" font-weight="700">Coordination</text>
+<rect x="260" y="610" width="1304" height="50" rx="10" fill="#19263a"/>
+<rect x="280" y="210" width="430" height="50" rx="8" fill="#83b9ff"/>
+<text x="292" y="242" font-size="19" fill="#101827" font-weight="700">What is the capital of India?</text>
+<rect x="925" y="210" width="270" height="50" rx="8" fill="#83b9ff"/>
+<text x="937" y="242" font-size="19" fill="#101827" font-weight="700">Sorry, I mean England.</text>
+<rect x="365" y="310" width="420" height="50" rx="8" fill="#83b9ff"/>
+<text x="377" y="342" font-size="19" fill="#101827" font-weight="700">... capital of India?</text>
+<rect x="1020" y="310" width="270" height="50" rx="8" fill="#83b9ff"/>
+<text x="1032" y="342" font-size="19" fill="#101827" font-weight="700">... I mean England.</text>
+<rect x="470" y="410" width="350" height="50" rx="8" fill="#ffd084"/>
+<text x="482" y="442" font-size="19" fill="#101827" font-weight="700">prepare / revise answer</text>
+<rect x="1295" y="410" width="255" height="50" rx="8" fill="#ffd084"/>
+<text x="1307" y="442" font-size="19" fill="#101827" font-weight="700">replacement answer</text>
+<rect x="810" y="510" width="115" height="50" rx="8" fill="#6cddbb"/>
+<text x="822" y="542" font-size="19" fill="#101827" font-weight="700">India...</text>
+<rect x="1420" y="510" width="130" height="50" rx="8" fill="#6cddbb"/>
+<text x="1432" y="542" font-size="19" fill="#101827" font-weight="700">London.</text>
+<rect x="710" y="610" width="95" height="50" rx="8" fill="#ffd084"/>
+<text x="722" y="642" font-size="19" fill="#101827" font-weight="700">gate</text>
+<rect x="910" y="610" width="130" height="50" rx="8" fill="#ff8e9c"/>
+<text x="922" y="642" font-size="19" fill="#101827" font-weight="700">PAUSE</text>
+<rect x="1295" y="610" width="125" height="50" rx="8" fill="#ffd084"/>
+<text x="1307" y="642" font-size="19" fill="#101827" font-weight="700">REVISE</text>
+<line x1="925" y1="188" x2="925" y2="675" stroke="#ff8e9c" stroke-width="2" stroke-dasharray="6 6"/>
+<text x="951" y="694" font-size="18" fill="#ff8e9c">new voice: pause now, interpret when words arrive</text>
+<polyline points="260,731 1560,731" fill="none" stroke="#afbed2" stroke-width="3" marker-end="url(#arrow)"/>
+<text x="36" y="750" font-size="20" fill="#afbed2">Time</text>
+<text x="470" y="766" font-size="16" fill="#afbed2">Illustrative ordering and durations; no model latency is implied.</text>
+</g>
+</svg>

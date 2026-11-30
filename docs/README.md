@@ -1,5 +1,9 @@
 # ADSD implementation backlog (v2)
 
+For a concept-first explanation of the Stage 1 architecture, read
+[Building a voice assistant that can listen while it speaks](stage1-full-duplex-blog.md).
+The illustrated article explains the specialist pipeline and its coordination rules.
+
 Default: Kyutai STT 1B via Rust/Candle, VAP + fast VAD, frozen LFM3-1.7B, Pocket TTS, and an external multi-head policy trained with SFT → Window Likelihood → GRPO/RLVR (PPO comparison).
 
 Start with Stage 1 and use story acceptance criteria as merge gates. `local-kyutai.example.yaml` is an illustrative app configuration, not a runnable upstream server config. The original synthetic training reference ZIP is unchanged and not included here; these guides do not claim to provide a completed live system.

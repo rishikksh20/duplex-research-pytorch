@@ -1036,3 +1036,101 @@ or dependency code changed; no corpus was downloaded and no new training or
 hardware acceptance experiment was performed. The guide explicitly describes
 synthetic-only RL collection, terminal-only PPO rewards, absent corpus-specific
 download adapters and the experimental checkpoint's limits.
+
+## 2026-11-30 16:22 Asia/Colombo — Illustrated Stage 1 full-duplex architecture blog
+
+**Rationale:** explain the developed Nemotron 0.6B → LFM3 1.7B → Pocket TTS
+demo as an accessible, detailed architecture article grounded in executable
+code. Keep the requested scope to frozen specialists and deterministic rules,
+and distinguish the implemented demo from the numbered design backlog.
+
+**Changes:** added [stage1-full-duplex-blog.md](stage1-full-duplex-blog.md),
+approximately 6,300 words organized into sixteen steps, and linked it from the
+documentation index. The article explains repository ownership, continuous
+capture, persistent resampling/STFT overlap, cached RNN-T decoding, observed
+ASR progress and final-word commitment gates, single-writer state reduction,
+rule decisions, fresh LFM3 request caches and reasoning suppression, bounded
+Pocket phrases, generation cancellation, browser consumption/played receipts,
+conservative history, model selection/cache preparation, cleanup, trace
+interpretation, and validation limitations. It documents the browser silence
+slider's override of both quiet intervals and the distinction between generic
+and interactive phrase-window settings.
+
+Added two SVG diagrams, two looping GIFs, and two static PNG alternatives under
+`docs/assets/stage1/`. The original illustrations are reproducible through
+[script/render_stage1_blog.py](../script/render_stage1_blog.py); Pillow is an
+isolated documentation-rendering dependency, with no project dependency or lock
+change. Animations explicitly identify their phases as conceptual and contain
+no recorded audio. No runtime, model, UI behavior, or configuration was changed.
+
+**Checks:**
+
+- `uv run ruff check .` and `uv run ruff format --check .` passed, covering
+  105 Python files.
+- `uv run pytest` and `uv run --extra ui pytest` each passed all 140 tests
+  (24.68 s and 24.60 s), with the existing Starlette/httpx deprecation warning.
+- `node --test --test-isolation=none ui/tests/audio.test.js` passed all nine
+  browser audio tests.
+- Mock correction inference completed. All four Stage 1 benchmark scenarios
+  completed with zero capture gaps, queue overloads, or runtime faults; the
+  correction scenario explicitly rejected one stale PCM packet. The summary
+  remains outside version control at `/tmp/duplex-blog-validation/stage1-report.json`.
+- All 42 article-local references resolve; code fences are balanced, and the
+  article contains no later-stage learning discussion. Both SVGs parse and were
+  rasterized for visual inspection. Every GIF frame decoded successfully:
+  56 frames / 14.84 s and six frames / 13.20 s, both at 1280 × 800 with looping
+  enabled. Diagram previews and animation phases were visually reviewed.
+- `git diff --check` passed. Validation used a writable temporary uv cache.
+
+**Limitations:** no new physical microphone, speaker/echo, real-checkpoint,
+speech-quality, or hardware acceptance trial was performed. The article labels
+the 28 November generated-speech browser evidence as historical rather than a
+new measurement. Initial sandboxed async checks hung; a minimal
+`asyncio.to_thread()` reproducer also hung during event-loop shutdown. The same
+reproducer shut down cleanly outside the sandbox, where the complete Python
+suites and mock runtime checks then passed. No runtime workaround was introduced.
+
+## 2026-11-30 16:31 Asia/Colombo — Concept-first full-duplex architecture article
+
+**Rationale:** the user clarified that the blog should explain the architecture,
+its reasoning, and the rules coordinating the Stage 1 pipeline, without a
+repository tour or demo UI guide. Read the requested editorial reference,
+[How we built Duo](https://duplexio.ai/blog/how-we-built-duo/), and used its
+problem-to-architecture progression as a structural reference for original
+prose about this different, frozen-specialist system.
+
+**Changes:** rewrote [stage1-full-duplex-blog.md](stage1-full-duplex-blog.md) as
+an approximately 4,100-word article titled “Building a voice assistant that can
+listen while it speaks.” Removed directory listings, source-file tours, setup
+commands, model-picker instructions, UI details, benchmark instructions, and
+historical performance results. The article now develops continuous input,
+specialist assembly, private drafting, separate stream clocks, seven
+coordination rules, correction handling, generation invalidation, output
+confirmation, conservative memory, and bounded state as a connected conceptual
+explanation. Its rule descriptions remain grounded in the implemented Stage 1
+behavior; no later-stage learning mechanisms were added.
+
+Replaced the module-map illustration with a high-level architecture diagram,
+added an original parallel-stream timeline, and revised both animations and the
+speech-lifecycle diagram to remove repository and browser-specific terminology.
+The article now embeds three SVG diagrams and two GIFs, retaining static PNG
+alternatives for the animations. Updated the figure generator and documentation
+index to match the new framing and title.
+
+**Checks:** `uv run ruff check .` and `uv run ruff format --check .` passed
+(105 Python files). `uv run pytest` passed all 140 tests in 24.95 seconds with
+the existing Starlette/httpx deprecation warning; it used the previously
+authorized sandbox exception for the verified asyncio shutdown issue. All seven
+local article image/fallback references resolve. The article was checked for
+absence of repository/UI walkthroughs and later-stage learning discussion.
+All three SVGs parse, rasterize, and keep text within their outer margins;
+their previews were visually reviewed. Both regenerated GIFs decode completely
+(56 frames / 14.84 seconds and six frames / 13.20 seconds at 1280 × 800).
+`git diff --check` passed.
+
+**Limitations:** documentation and illustration changes only. No specialist,
+runtime, UI behavior, dependency, or configuration was changed. Illustrations
+show conceptual ordering and carry no measured latency claim. No new hardware,
+physical microphone, echo, or real-model experiment was performed, and the
+article does not attribute the reference system's model mechanisms to this
+rule-coordinated cascade.

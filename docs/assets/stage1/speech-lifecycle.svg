@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="838" viewBox="0 0 1400 838" role="img" aria-labelledby="title">
+<title id="title">Draft, committed, and played are separate speech states</title>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#afbed2"/></marker></defs>
+<rect width="1400" height="838" rx="20" fill="#101827"/>
+<g font-family="DejaVu Sans,Arial,sans-serif">
+<text x="36" y="43" font-size="18" fill="#6cddbb" font-weight="700">STAGE 1 / THE SPEECH LIFECYCLE</text>
+<text x="36" y="91" font-size="34" fill="#edf3fb" font-weight="700">Generated words become history only after playback</text>
+<rect x="36" y="154" width="395" height="185" rx="16" fill="#19263a" stroke="#405570" stroke-width="2"/>
+<text x="56" y="188" font-size="23" fill="#ffd084" font-weight="700">1 / DRAFT</text>
+<text x="56" y="223" font-size="18" fill="#edf3fb">Private text from the LLM</text>
+<text x="56" y="251" font-size="18" fill="#edf3fb">Can be revised or discarded</text>
+<text x="56" y="279" font-size="18" fill="#edf3fb">Bounded by text / worker limits</text>
+<text x="56" y="307" font-size="18" fill="#edf3fb">May start before the user finishes</text>
+<rect x="503" y="154" width="395" height="185" rx="16" fill="#19263a" stroke="#405570" stroke-width="2"/>
+<text x="523" y="188" font-size="23" fill="#83b9ff" font-weight="700">2 / COMMITTED</text>
+<text x="523" y="223" font-size="18" fill="#edf3fb">A phrase is submitted to Pocket</text>
+<text x="523" y="251" font-size="18" fill="#edf3fb">Has generation + segment IDs</text>
+<text x="523" y="279" font-size="18" fill="#edf3fb">PCM can still be paused / flushed</text>
+<text x="523" y="307" font-size="18" fill="#edf3fb">Submission is not a played receipt</text>
+<rect x="970" y="154" width="394" height="185" rx="16" fill="#19263a" stroke="#405570" stroke-width="2"/>
+<text x="990" y="188" font-size="23" fill="#6cddbb" font-weight="700">3 / PLAYED</text>
+<text x="990" y="223" font-size="18" fill="#edf3fb">Final segment packet confirmed</text>
+<text x="990" y="251" font-size="18" fill="#edf3fb">Whole segment text enters history</text>
+<text x="990" y="279" font-size="18" fill="#edf3fb">Feeds a future LLM request</text>
+<text x="990" y="307" font-size="18" fill="#edf3fb">Late receipts keep their ordering</text>
+<polyline points="433,240 499,240" fill="none" stroke="#afbed2" stroke-width="3" marker-end="url(#arrow)"/>
+<polyline points="900,240 966,240" fill="none" stroke="#afbed2" stroke-width="3" marker-end="url(#arrow)"/>
+<text x="437" y="219" font-size="16" fill="#afbed2">EMIT</text>
+<text x="901" y="219" font-size="16" fill="#afbed2">ACK</text>
+<rect x="36" y="403" width="628" height="155" rx="16" fill="#19263a" stroke="#405570" stroke-width="2"/>
+<text x="56" y="437" font-size="23" fill="#ff8e9c" font-weight="700">A correction invalidates unplayed work</text>
+<text x="56" y="472" font-size="18" fill="#edf3fb">Increment generation; cancel LLM and TTS; flush output.</text>
+<text x="56" y="500" font-size="18" fill="#edf3fb">Old PCM cannot pass the current playback boundary.</text>
+<text x="56" y="528" font-size="18" fill="#edf3fb">ASR keeps listening across the entire transition.</text>
+<rect x="708" y="403" width="656" height="155" rx="16" fill="#19263a" stroke="#405570" stroke-width="2"/>
+<text x="728" y="437" font-size="23" fill="#ffd084" font-weight="700">Keep partial speech explicitly uncertain</text>
+<text x="728" y="472" font-size="18" fill="#edf3fb">A partly heard segment has structured interruption metadata.</text>
+<text x="728" y="500" font-size="18" fill="#edf3fb">Never infer its spoken words from elapsed audio duration.</text>
+<text x="728" y="528" font-size="18" fill="#edf3fb">Interrupted metadata is excluded from model dialogue.</text>
+<rect x="36" y="622" width="1328" height="138" rx="16" fill="#19263a" stroke="#405570" stroke-width="2"/>
+<text x="56" y="656" font-size="23" fill="#6cddbb" font-weight="700">Buffer capacity and played confirmation are separate</text>
+<text x="56" y="691" font-size="18" fill="#edf3fb">consumed: return playback credit, move samples into the awaiting-confirmation count.</text>
+<text x="56" y="719" font-size="18" fill="#edf3fb">played: clear that count; only a final packet can confirm the complete segment.</text>
+<text x="56" y="747" font-size="18" fill="#edf3fb">Completion waits for generation, synthesis, draft, queued audio, and confirmation.</text>
+<text x="36" y="803" font-size="18" fill="#afbed2">Conceptual illustration. Output timing estimates do not measure physical sound.</text>
+</g>
+</svg>
