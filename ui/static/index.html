@@ -16,7 +16,7 @@
         <label for="source">Audio source</label>
         <select id="source"><option value="scenario">Scripted mock scenario</option><option value="microphone">Live microphone</option></select>
         <p id="input-help" class="hint"></p>
-        <div id="scenario-field"><label for="scenario">Scenario</label><select id="scenario"><option value="basic">Basic question</option></select></div>
+        <div id="scenario-field"><label for="scenario">Scenario</label><select id="scenario"><option value="basic">Basic question</option></select><button id="next-turn" class="quiet-button" hidden disabled>Next scripted turn</button></div>
       </div>
       <fieldset id="model-picker" class="model-picker" hidden>
         <legend>Models</legend>
@@ -47,6 +47,12 @@
         <label for="silence">Response silence <output id="silence-value" for="silence">640 ms</output></label>
         <input id="silence" type="range" min="160" max="2000" step="80" value="640">
         <p class="hint">A longer pause gives you more time to finish a thought.</p>
+        <label for="context-window">ASR context window <output id="context-window-value" for="context-window">160 ms</output></label>
+        <input id="context-window" type="range" min="0" max="1000" step="20" value="160">
+        <p class="hint">Groups incoming words before updating the answer. Current audio keeps playing.</p>
+        <label for="barge-in-grace">Interruption grace <output id="barge-in-grace-value" for="barge-in-grace">160 ms</output></label>
+        <input id="barge-in-grace" type="range" min="0" max="400" step="20" value="160">
+        <p class="hint">Lets brief overlaps pass before pausing. Set 0 for an immediate pause. A recognized stop cancels the current answer.</p>
       </details>
       <details class="sidebar-settings">
         <summary>Model &amp; device details</summary>
@@ -61,7 +67,7 @@
     </aside>
 
     <main>
-      <header class="page-header"><div><p class="eyebrow">LISTEN. THINK. SPEAK.</p><h1>A little room for conversation.</h1><p class="page-subtitle">Your voice and the assistant, in the same space.</p></div><span id="profile" class="profile-label">Loading…</span></header>
+      <header class="page-header"><div><p class="eyebrow">LISTEN. THINK. SPEAK.</p><h1>A little room for conversation.</h1><p class="page-subtitle">Your voice and the assistant, in the same space.</p></div><div class="header-readout"><span id="profile" class="profile-label">Loading…</span><div class="latency-readout" title="Estimated from the end of detected user speech to first response audio. Includes ASR settling, turn rules, LLM and TTS. Stages overlap and do not add up to this total."><span>Speech end → first audio</span><strong id="e2e-latency">—</strong><small id="latency-onset">From speech onset: —</small><small id="latency-source">End-to-end latency · waiting</small><div class="latency-stages"><span title="Speech onset to first ASR word, server clock">ASR <b id="top-asr">—</b></span><span title="LLM request to first speakable text">LLM <b id="top-llm">—</b></span><span title="Committed phrase to first synthesized PCM">TTS <b id="top-tts">—</b></span></div></div></div></header>
       <div id="error" class="error" role="alert" hidden></div>
       <p id="mode-note" class="mode-note"></p>
 
@@ -86,6 +92,7 @@
 
       <section class="audio-section" aria-labelledby="audio-heading">
         <div class="section-heading"><h2 id="audio-heading">The conversation</h2><span>Audio activity · last 8 seconds</span></div>
+        <p id="conversation-memory" class="hint conversation-memory">Conversation stays in this session until Stop.</p>
         <div class="audio-tracks">
           <div class="audio-track"><div class="track-label"><span class="channel-dot user-dot" aria-hidden="true"></span><strong>You</strong><span id="user-level" class="level-label">Quiet</span></div><canvas id="user-wave" aria-label="User audio activity over the last eight seconds"></canvas></div>
           <div class="audio-track"><div class="track-label"><span class="channel-dot assistant-dot" aria-hidden="true"></span><strong>Assistant</strong><span id="assistant-level" class="level-label">Quiet</span></div><canvas id="assistant-wave" aria-label="Confirmed assistant playback activity over the last eight seconds"></canvas></div>

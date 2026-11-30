@@ -20,6 +20,7 @@ from core.policy.observations import semantic_texts, text_key
 from core.policy.phrases import phrase_from_draft
 from core.policy.rules import is_acknowledgement
 from core.policy.text import SpeechTextFilter, spoken_text
+from core.policy.utterance import context_ready, floor_ready, interpret_utterance
 from core.registry import Specialists, build_specialists
 from core.state import Segment, State
 from core.utils.audio import Framer, Resampler, mono_float
@@ -209,6 +210,17 @@ class DuplexEngine:
             state.fast_features_ns = time.monotonic_ns()
             active = bool(state.fast_features["user_active"])
             if active:
+                if not state.input_timing or (
+                    not state.user_active
+                    and sample - state.input_timing["end_sample"]
+                    >= self.config.scheduler.silence_ms * self.config.audio.wire_hz // 1000
+                ):
+                    state.input_timing = {
+                        "turn_id": state.input_timing.get("turn_id", 0) + 1,
+                        "start_sample": sample,
+                        "start_ns": observed_ns - round(len(pcm) / self.config.audio.wire_hz * 1e9),
+                    }
+                state.input_timing.update(end_sample=sample + len(pcm), end_ns=observed_ns)
                 if not state.user_active:
                     state.speech_start_ns = observed_ns
                     self.trace.write("user_onset", capture_sample=sample)
@@ -222,9 +234,30 @@ class DuplexEngine:
                             >= self.config.scheduler.silence_ms
                         )
                     ):
-                        self._pause(now, sample)
+                        if not state.barge_in_pending and not state.paused:
+                            state.barge_in_pending = True
+                            state.barge_in_ns = observed_ns
+                            state.utterance_start_length = len(state.user_text)
+                            state.utterance_capture_sample = sample
+                            state.utterance_cancelled = False
+                            state.pause_text_length = len(state.user_text)
+                            state.pause_revision = state.transcript_revision
+                            state.pause_capture_sample = sample
+                            self.trace.write(
+                                "barge_in_candidate",
+                                capture_sample=sample,
+                                onset_ns=observed_ns,
+                                grace_ms=self.config.scheduler.barge_in_grace_ms,
+                            )
                 state.last_speech_ns = observed_ns
                 state.last_speech_sample = sample + len(pcm)
+                if (
+                    state.barge_in_pending
+                    and not state.paused
+                    and (observed_ns - state.barge_in_ns) / 1e6
+                    >= self.config.scheduler.barge_in_grace_ms
+                ):
+                    self._pause(now, state.utterance_capture_sample)
             state.user_active = active
             self.trace.write(
                 "capture",
@@ -232,6 +265,8 @@ class DuplexEngine:
                 samples=len(pcm),
                 user_active=active,
                 during_playback=state.playing,
+                available_ns=observed_ns,
+                input_timing=dict(state.input_timing),
             )
         elif kind == "asr":
             event: ASREvent = payload
@@ -257,10 +292,21 @@ class DuplexEngine:
                         for message in reversed(state.history):
                             if message["role"] == "user":
                                 message["content"] += event.text
+                                self.trace.write("conversation", entry=dict(message))
                                 break
                         state.recorded_user_length = len(state.user_text)
                     return
                 state.transcript_revision += 1
+                state.context_updated_ns = now
+                if not state.context_pending_ns:
+                    state.context_pending_ns = now
+                if state.barge_in_pending or state.paused or state.waiting_for_asr:
+                    source_end = event.metadata.get("audio_end_sample", event.end_sample)
+                    if isinstance(source_end, int) and source_end <= state.utterance_capture_sample:
+                        state.utterance_start_length = len(state.user_text)
+                        if state.barge_in_pending:
+                            state.pause_revision = state.transcript_revision
+                            state.pause_text_length = len(state.user_text)
                 if state.paused or state.waiting_for_asr:
                     source_end = event.metadata.get("audio_end_sample", event.end_sample)
                     if isinstance(source_end, int) and source_end <= state.pause_capture_sample:
@@ -276,9 +322,10 @@ class DuplexEngine:
                         state.waiting_for_asr = False
                         state.interrupted_reply = True
                 if is_acknowledgement(state.pending_user_text) and not state.paused:
+                    state.barge_in_pending = False
                     state.answered_revision = state.transcript_revision
                     state.draft_revision = state.transcript_revision
-                    state.record_history("user", state.pending_user_text, state.gen_id)
+                    self._record_history("user", state.pending_user_text, state.gen_id)
                     state.recorded_user_length = len(state.user_text)
             elif event.kind == "progress":
                 processed = event.metadata["audio_end_sample"]
@@ -330,6 +377,10 @@ class DuplexEngine:
                 texts[payload["channel"]]
             ):
                 state.policy_semantics[payload["channel"]] = payload
+        elif kind == "llm_context":
+            if payload["generation_id"] == state.gen_id:
+                state.prompt_context = payload
+                self.trace.write("llm_context", **payload)
         elif kind == "draft":
             gen_id, text, receipt = payload
             if gen_id == state.gen_id:
@@ -401,7 +452,7 @@ class DuplexEngine:
                 segment.played_samples += len(packet.pcm)
                 if packet.last:
                     segment.complete = True
-                    state.record_history(
+                    self._record_history(
                         "assistant", segment.text, packet.gen_id, segment_id=packet.segment_id
                     )
                     self.trace.write("played_text", generation_id=packet.gen_id, text=segment.text)
@@ -477,6 +528,13 @@ class DuplexEngine:
                 self.playback.pause()
             else:
                 # Reconcile speech captured during the hold before releasing old PCM.
+                if (
+                    state.transcript_revision > state.draft_revision
+                    and state.latest_user_text
+                    and not is_acknowledgement(state.latest_user_text)
+                    and not state.paused
+                ):
+                    self._pause(now)
                 await self._dispatch(self.policy.decide(state, now), now)
                 if not state.paused:
                     self.playback.resume()
@@ -528,9 +586,35 @@ class DuplexEngine:
         if state.stopped or state.output_paused:
             return
         if decision.floor == "YIELD":
-            wait_for_input = state.paused and decision.generation == "IDLE"
+            utterance = interpret_utterance(state.latest_user_text)
+            cancelled = utterance.cancels and decision.generation == "IDLE"
+            finish_cancel = (
+                cancelled
+                and utterance.kind == "cancel"
+                and floor_ready(state, now, self.config)
+                and context_ready(state, now, self.config)
+            )
+            wait_for_input = state.paused and decision.generation == "IDLE" and not cancelled
             state.interrupted_reply = True
-            await self._invalidate("yield")
+            await self._invalidate("spoken_cancel" if cancelled else "yield")
+            if cancelled:
+                state.utterance_cancelled = True
+                state.waiting_for_asr = False
+                self.trace.write(
+                    "utterance", utterance=asdict(utterance), generation_id=state.gen_id
+                )
+            if finish_cancel:
+                # A completed stop-only turn is handled by the controller, not an empty LLM reply.
+                self._record_history("user", state.pending_user_text, state.gen_id)
+                state.answered_revision = state.draft_revision = state.transcript_revision
+                state.revisions = 0
+                state.user_text = ""
+                state.recorded_user_length = state.utterance_start_length = 0
+                state.context_pending_ns = 0
+                state.interrupted_reply = False
+                state.barge_in_ns = 0
+                state.utterance_cancelled = False
+                self.trace.write("user_cancelled", generation_id=state.gen_id)
             if wait_for_input:
                 state.waiting_for_asr = True
                 state.draft_revision = state.transcript_revision
@@ -543,6 +627,9 @@ class DuplexEngine:
         elif decision.floor == "PAUSE":
             self._pause(now)
         elif decision.floor == "RESUME":
+            if is_acknowledgement(state.pending_user_text):
+                self._record_history("user", state.pending_user_text, state.gen_id)
+                state.recorded_user_length = len(state.user_text)
             state.paused = False
             state.answered_revision = state.transcript_revision
             state.draft_revision = state.transcript_revision
@@ -560,15 +647,35 @@ class DuplexEngine:
             state.draft_revision = state.transcript_revision
             state.draft_text_length = len(state.user_text)
             state.last_draft_ns = now
+            state.utterance_cancelled |= interpret_utterance(state.latest_user_text).cancels
+            context_wait_ms = (
+                max(0, (now - state.context_pending_ns) / 1e6) if state.context_pending_ns else 0
+            )
+            state.context_pending_ns = 0
             state.revisions += 1
+            messages = state.messages(self.config.models.llm.system_prompt)
+            state.response_timing = dict(state.input_timing)
+            state.response_timing_committed = False
+            state.prompt_context = {
+                "generation_id": state.gen_id,
+                "included_messages": len(messages) - 1,
+                "omitted_messages": 0,
+                "history_evicted": max(0, state.history_sequence - len(state.history)),
+            }
             self.trace.write(
                 "llm_request",
                 generation_id=state.gen_id,
                 transcript_revision=state.transcript_revision,
                 pending_user_text=state.pending_user_text,
+                utterance=asdict(interpret_utterance(state.latest_user_text)),
+                context_wait_ms=context_wait_ms,
+                input_timing=state.response_timing,
+                history_entries=len(state.history),
+                prompt_messages=len(messages),
+                history_evicted=state.prompt_context["history_evicted"],
             )
             self._spawn(
-                self._generate(state.gen_id, state.messages(self.config.models.llm.system_prompt)),
+                self._generate(state.gen_id, messages),
                 f"llm-{state.gen_id}",
             )
         if decision.emission == "EMIT" and not state.paused and not state.synthesizing:
@@ -584,17 +691,21 @@ class DuplexEngine:
             and not state.synthesizing
         ):
             state.last_ack_ns = now
-            self._emit("Mm-hmm.")
+            self._emit("Mm-hmm.", acknowledgement=True)
 
     def _pause(self, now, capture_sample=None):
         if not self.state.paused:
             self.state.paused = True
             self.state.pause_ns = now
-            self.state.pause_text_length = self.state.draft_text_length
-            self.state.pause_revision = self.state.draft_revision
-            self.state.pause_capture_sample = (
-                self.state.capture_sample if capture_sample is None else capture_sample
-            )
+            if not self.state.barge_in_pending:
+                self.state.pause_text_length = self.state.draft_text_length
+                self.state.pause_revision = self.state.draft_revision
+                self.state.pause_capture_sample = (
+                    self.state.capture_sample if capture_sample is None else capture_sample
+                )
+                self.state.utterance_start_length = self.state.pause_text_length
+                self.state.utterance_capture_sample = self.state.pause_capture_sample
+            self.state.barge_in_pending = False
             self.state.interrupted_reply = True
             self.audio_space.clear()
             self.playback.pause()
@@ -631,6 +742,7 @@ class DuplexEngine:
         self.state.generation_done = False
         self.state.synthesizing = False
         self.state.paused = False
+        self.state.barge_in_pending = False
         if self.state.output_paused:
             self.audio_space.clear()
         else:
@@ -648,7 +760,7 @@ class DuplexEngine:
         if segment.interrupted:
             return
         segment.interrupted = True
-        self.state.record_history(
+        self._record_history(
             "assistant",
             "",
             segment.gen_id,
@@ -663,7 +775,13 @@ class DuplexEngine:
             played_samples=segment.played_samples,
         )
 
-    def _emit(self, phrase):
+    def _record_history(self, role, content, generation_id, **metadata):
+        entry = self.state.record_history(role, content, generation_id, **metadata)
+        # Append-only upserts preserve the full session, even after the bounded
+        # prompt cache evicts older entries. Late receipts retain their entry ID.
+        self.trace.write("conversation", entry=entry)
+
+    def _emit(self, phrase, acknowledgement=False):
         phrase = spoken_text(phrase).strip()
         if not phrase:
             return
@@ -671,13 +789,22 @@ class DuplexEngine:
         state = self.state
         pending_user = state.user_text[state.recorded_user_length :].strip()
         if pending_user:
-            state.record_history("user", pending_user, state.gen_id)
+            self._record_history("user", pending_user, state.gen_id)
             state.recorded_user_length = len(state.user_text)
-        segment = Segment(state.gen_id, self.segment_counter, phrase)
+        if not state.response_timing_committed and not acknowledgement:
+            if state.response_timing.get("turn_id") == state.input_timing.get("turn_id"):
+                state.response_timing = dict(state.input_timing)
+            state.response_timing_committed = True
+        timing = {} if acknowledgement else dict(state.response_timing)
+        segment = Segment(state.gen_id, self.segment_counter, phrase, input_timing=timing)
         state.segments[(segment.gen_id, segment.segment_id)] = segment
         state.synthesizing = True
         self.trace.write(
-            "commit", generation_id=segment.gen_id, segment_id=segment.segment_id, text=phrase
+            "commit",
+            generation_id=segment.gen_id,
+            segment_id=segment.segment_id,
+            text=phrase,
+            input_timing=timing,
         )
         self._spawn(self._synthesize(segment), f"tts-{segment.gen_id}-{segment.segment_id}")
 
@@ -685,6 +812,7 @@ class DuplexEngine:
         stream = self.models.llm.stream(messages, gen_id, self.config.models.llm.max_new_tokens)
         text_filter = SpeechTextFilter()
         has_text = False
+        context_reported = False
 
         async def publish(text):
             nonlocal has_text
@@ -702,6 +830,19 @@ class DuplexEngine:
             async for text in stream:
                 if gen_id != self.state.gen_id:
                     break
+                if not context_reported:
+                    report = getattr(self.models.llm, "context_report", None)
+                    if report and report["generation_id"] == gen_id:
+                        await self.post(
+                            "llm_context",
+                            {
+                                **report,
+                                "history_evicted": self.state.prompt_context.get(
+                                    "history_evicted", 0
+                                ),
+                            },
+                        )
+                        context_reported = True
                 if not await publish(text_filter.push(text)):
                     break
             if gen_id == self.state.gen_id:
@@ -723,7 +864,9 @@ class DuplexEngine:
 
         async def send(pcm, last=False):
             self.packet_counter += 1
-            packet = Packet(gen_id, segment.segment_id, self.packet_counter, pcm, last)
+            packet = Packet(
+                gen_id, segment.segment_id, self.packet_counter, pcm, last, segment.input_timing
+            )
             while gen_id == self.state.gen_id:
                 await self.audio_space.wait()
                 receipt = asyncio.get_running_loop().create_future()
@@ -788,6 +931,10 @@ class DuplexEngine:
             if state.answered_revision == state.transcript_revision:
                 state.user_text = ""
                 state.recorded_user_length = 0
+                state.utterance_start_length = 0
+                state.context_pending_ns = 0
+                state.barge_in_ns = 0
+                state.utterance_cancelled = False
                 state.interrupted_reply = False
 
     async def finish_input(self):

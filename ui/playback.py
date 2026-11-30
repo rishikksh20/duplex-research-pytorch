@@ -57,6 +57,7 @@ class BrowserPlayback:
                 "sample_rate": self.rate,
                 "samples": len(packet.pcm),
                 "last": packet.last,
+                "input_timing": packet.input_timing,
                 "pcm": encode_pcm(packet.pcm),
             },
             priority=2,
@@ -65,7 +66,9 @@ class BrowserPlayback:
     def pause(self):
         self.paused = True
         self.last_render = None
-        self.outbox.emit({"type": "control", "action": "pause", "gen_id": self.active_gen}, 0)
+        self.outbox.emit(
+            {"type": "control", "action": "pause", "gen_id": self.active_gen, "fade_ms": 40}, 0
+        )
 
     def resume(self):
         if self.paused:
@@ -73,7 +76,9 @@ class BrowserPlayback:
             self.pending = {seq: (packet, now) for seq, (packet, _) in self.pending.items()}
         self.paused = False
         self.last_render = None
-        self.outbox.emit({"type": "control", "action": "resume", "gen_id": self.active_gen}, 0)
+        self.outbox.emit(
+            {"type": "control", "action": "resume", "gen_id": self.active_gen, "fade_ms": 40}, 0
+        )
 
     def flush(self, next_gen):
         in_flight = {(item.gen_id, item.segment_id) for item, _ in self.pending.values()}

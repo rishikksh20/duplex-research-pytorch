@@ -63,6 +63,16 @@ main { width: 100%; max-width: 1140px; padding: 46px clamp(25px, 4vw, 64px) 24px
 h1 { font-size: clamp(1.45rem, 2.2vw, 2.05rem); font-weight: 500; letter-spacing: -.055em; margin: 0; line-height: 1.25; }
 .page-subtitle { font-size: .8rem; color: var(--muted); margin: 10px 0 0; }
 .profile-label { flex-shrink: 0; font-size: .63rem; font-weight: 500; color: #8b819c; background: #efecf6; border-radius: 20px; padding: 8px 10px; }
+.header-readout { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 15px; }
+.latency-readout { text-align: right; font-variant-numeric: tabular-nums; }
+.latency-readout > span { display: block; color: #8a8098; font-size: .66rem; }
+.latency-readout > strong { display: block; color: #78668e; font-size: 1.45rem; font-weight: 450; margin: 4px 0; }
+.latency-readout small { display: block; color: #a49bac; font-size: .59rem; }
+.latency-stages { display: flex; gap: 12px; margin-top: 9px; font-size: .59rem; color: #a49bac; }
+.latency-stages b { font-weight: 450; color: #8a8098; }
+.conversation-memory { margin: -8px 0 16px; font-size: .65rem; }
+#next-turn { width: 100%; margin-top: 12px; }
+@media (max-width: 800px) { .header-readout { align-items: flex-start; margin-top: 14px; } .header-readout .profile-label { margin-top: 0; } .latency-readout { text-align: left; } }
 .mode-note { font-size: .73rem; color: #9a8793; line-height: 1.6; margin: 21px 0 0; }
 .mode-note:empty { display: none; }
 .hero-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; margin: 30px auto 36px; max-width: 850px; }

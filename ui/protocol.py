@@ -18,6 +18,8 @@ class StartRequest(BaseModel):
     scenario: str = "basic"
     sample_rate: int = Field(default=24000, ge=8000, le=96000)
     silence_ms: int = Field(default=640, ge=160, le=2000)
+    context_window_ms: int | None = Field(default=None, ge=0, le=1000)
+    barge_in_grace_ms: int | None = Field(default=None, ge=0, le=400)
     prepared_id: str | None = Field(default=None, max_length=64)
 
 

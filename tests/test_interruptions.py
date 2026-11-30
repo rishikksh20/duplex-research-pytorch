@@ -141,7 +141,9 @@ def test_correction_cancels_playback_without_waiting_for_old_tts_to_finish():
 async def test_barge_in_before_first_pcm_pauses_pending_synthesis(tmp_path):
     import numpy as np
 
-    config = Config.model_validate({"logging": {"trace_dir": tmp_path}})
+    config = Config.model_validate(
+        {"logging": {"trace_dir": tmp_path}, "scheduler": {"barge_in_grace_ms": 0}}
+    )
     engine = DuplexEngine(config)
     engine.trace = Trace(config)
     engine.state.synthesizing = True

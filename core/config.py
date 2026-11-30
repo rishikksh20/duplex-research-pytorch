@@ -137,6 +137,8 @@ class BufferConfig(Settings):
 
 class SchedulerConfig(Settings):
     min_update_ms: Positive = 240
+    context_window_ms: int = Field(default=160, ge=0, le=1000)
+    barge_in_grace_ms: int = Field(default=160, ge=0, le=400)
     speculate: bool = True
     speculative_tts: Literal[False] = False
     max_revisions: Positive = 4

@@ -1199,3 +1199,169 @@ real-checkpoint speech-quality measurement. Python async and local browser check
 used the previously authorized sandbox exception for the verified wakeup issue.
 The temporary port-8791 QA server was shut down. Restart an existing demo server
 and reload its page to use the new pause/resume protocol.
+
+## 2026-11-30 20:28 Asia/Colombo — Adjustable ASR context and smoother interruption timing
+
+**Rationale:** avoid interpreting an unfinished cancellation prefix as the full
+request, including “stop thermodynamics explain motion,” while keeping speech
+output independent of ASR-to-LLM collection. Make timing adjustable without
+blocking capture, synthesis, or priority Stop.
+
+**Changes:** added `scheduler.context_window_ms` (default 160, range 0–1000 ms)
+and `scheduler.barge_in_grace_ms` (default 160, range 0–400 ms), with independent
+sliders under sidebar Session settings. Choices persist in browser storage and
+travel in the session Start request; explicit zero disables either delay, and
+omitted fields preserve configured profiles. Session settings remain locked
+during a run. No dependency or model asset changes were made.
+
+Added `core/policy/utterance.py` for bounded causal word collection and narrow
+English cancellation/replacement interpretation. Raw transcripts/history remain
+unchanged; a recognized compound instruction receives an explicit clause
+boundary in LLM context, with voice-input guidance covering punctuation loss,
+topic switches, negation, and incomplete replacement requests. A completed
+stop-only turn is handled by the controller without asking the LLM for an empty
+response. Later requests remain eligible, with a fresh revision budget. A
+handled cancellation is tracked per utterance so its replacement response is
+not canceled by its own prefix. Continuous arrivals have a collection bound of
+`max(640 ms, selected context window)`; the existing request debounce and
+ASR-progress/final-word commitment gates remain in place.
+
+Acoustic overlaps now retain their onset text/sample/revision boundary while
+current output continues through the selected grace interval. Sustained speech
+pauses independently of text collection, while short observed acknowledgements
+can pass without a pause. Delayed words from older captured input remain
+separate from the new utterance. Normal browser pause/resume uses a bounded
+40 ms gain ramp, retaining partial packet offsets and confirming only completed
+packets. Priority flush, explicit cancellation, manual interruption, and Stop
+remain immediate and reject stale generations. No ASR alignment, confidence,
+semantic VAD, live flush, or general punctuation restoration was invented.
+Added raw/derived utterance, context-wait, and onset-availability trace fields;
+updated the UI guide with timing semantics and limits.
+
+**Checks:**
+
+- Ruff lint and formatting passed (107 Python files), JavaScript syntax checks
+  passed, and `git diff --check` passed.
+- `uv run pytest` and `uv run --extra ui pytest` each passed **163 tests**
+  (31.27 / 31.30 seconds) with the existing Starlette/httpx warning. After the
+  final stop-turn revision-budget reset, all **18 utterance tests** passed
+  again in 6.32 seconds. Coverage includes streamed topic switching, raw-history
+  preservation, stop-only recovery, negation, context/grace independence,
+  bounded collection, short/sustained activity, and actual UI config overrides.
+- Node audio tests passed **13 tests**, including smooth gain ramps, retained
+  partial packets, no premature played receipts, and emergency flush during a
+  fade. Existing consumption-credit, stale-generation, and capture checks pass.
+- Mock inference returned `Four.`. All four Stage 1 scenario benchmarks
+  completed without capture gaps, queue overloads, or runtime faults.
+- Actual Chromium exercised the new controls at 320/240 ms, persisted those
+  values and 0/0 ms across reloads, verified disabled controls during sessions,
+  pause/resume ramps, confirmed transcripts, stop/restart, responsive layout,
+  and synthetic microphone-track release with **zero page errors**. The mock
+  backchannel session made one LLM request with **zero pauses**. The correction
+  made two requests and one pause after the configured onset grace. Both kept
+  all **115,200 captured samples** contiguous. Within-phrase render gaps were
+  p95/max **0/0 ms** (148 and 181 measured packet gaps); capture continued for
+  154 and 126 packets during playback respectively.
+- An explicit offline smoke test loaded the already cached pinned LFM3 on CUDA.
+  The normalized example produced `Motion is the change in position over time.`
+  Negated-stop and stopping-distance cases also produced substantive answers.
+  No checkpoint download, ASR/TTS substitution, or specialist training occurred.
+  Reports and screenshots remain outside version control under
+  `/tmp/duplex-context-validation/`.
+
+**Limitations:** this is a small deterministic interpretation rule set, not a
+general intent parser or punctuation model. The browser checks used mock tones
+and a synthetic microphone; the real-model check covered text generation only.
+Physical microphone/speaker echo, real ASR on these utterances, subjective speech
+quality, and broad conversational naturalness were not acceptance-tested.
+The native LFM3 reference-kernel and dtype-deprecation warnings remain. Async,
+CUDA, and browser checks used the previously authorized sandbox exception.
+The temporary port-8792 server was shut down; restart an existing demo server
+and reload its page before using the new timing controls.
+
+### 2026-11-30 20:55 Asia/Colombo — Visible speech latency and continuous session context
+
+**Rationale:** expose response latency beside the main conversation, preserve
+context across requests until Stop, and prevent longer sessions from failing
+when their prompts exceed the selected model's context budget. Keep capture,
+interruption handling and playback independent of prompt preparation.
+
+**Changes:**
+
+- Added a compact top-right speech-end-to-first-audio readout, a secondary
+  speech-onset value and ASR/LLM/TTS timings. Live receipt timing maps capture
+  sample indices through resampling and uses one browser clock; a clearly
+  labelled server-TTS-ready estimate is the fallback. Neither is a physical
+  speaker-output measurement, and stage timings must not be summed.
+- Bound input start/end samples and availability timestamps to each response
+  and its PCM. A newer utterance cannot change an older response's measurement.
+  Browser timestamp rings and server timing maps remain bounded; no microphone
+  audio is retained for the readout. ASR first-word timing resets on detected
+  input turns instead of including initial session silence.
+- Scripted sessions now remain open after a fixture. Next scripted turn reuses
+  the same engine, ASR stream, model instances, trace and history, with contiguous
+  sample offsets. Stop ends the session; the optional 30-second test still
+  auto-stops. Live microphone follow-ups already share an engine and remain so.
+- Added stable conversation entry IDs and append-only `conversation` upserts in
+  the trace. The browser retains session text independently of the bounded
+  prompt cache, reconciles late complete playback and punctuation, and includes
+  conversation/context details in the downloaded summary. Paused backchannel
+  acknowledgements are recorded on resume. Idle scripted playback activity
+  becomes quiet instead of repeating stale acoustic features.
+- HF and MLX fit prompts with their real chat templates, reserving reply tokens
+  and removing whole oldest exchanges only on overflow. System instructions
+  and the latest request are retained; an oversized latest request fails
+  explicitly. The UI reports excluded older context. Normal prompts tokenize
+  once; overflow uses a logarithmic search without an extra model call. Each
+  request still starts with fresh model state, including LFM3's hybrid cache.
+- Preserved the 64-entry runtime cache; the browser view is bounded at 2,048
+  entries / 1 MiB, while the local trace journals the complete session. Drafts,
+  partial unheard assistant text and interruption markers stay out of dialogue.
+  Existing adjustable ASR settling, interruption grace, fades, consumption
+  credits and confirmed-playback history contracts remain in use.
+
+**Checks:**
+
+- `uv run ruff check .`, `uv run ruff format --check .` (108 Python files),
+  and `git diff --check` passed. `uv run pytest` and `uv run --extra ui pytest`
+  each passed **166 tests** (34.24 / 34.30 seconds), with the existing
+  Starlette/httpx deprecation warning. Tests cover actual repeated WebSocket
+  requests containing the prior confirmed exchange, history isolation/late
+  replacement, token-budget fitting, and latency attribution during new speech.
+- Node audio checks passed **15 tests**, including resampled timestamp mapping,
+  first-packet-only latency, unknown/expired observations, bounded transcript
+  retention and late playback reconciliation, alongside existing fade, flush,
+  capture and acknowledgement checks.
+- Mock inference returned `Four.`. The separate four-scenario Stage 1 benchmark
+  passed with zero capture gaps, overloads and runtime faults. An initial
+  concurrent benchmark process exited with SIGTERM before producing a report;
+  the independent rerun completed all four scenarios successfully.
+- Actual Chromium ran basic → correction → backchannel with one Start and two
+  Next scripted turn actions. The final run preserved all **288,000 samples**,
+  captured **294 packets during playback**, and measured maximum within-phrase
+  render gap **0 ms**. Session text and trace stayed continuous; Stop/new Start
+  reset history and latency; pause/resume, summary export, mobile layout and
+  audio-context/microphone release passed with zero page errors.
+- A separate temporary browser harness used generated microphone pulses,
+  synthetic ASR arrivals and mock TTS tones through the actual worklets. Two
+  turns populated browser-receipt latency (**738 / 721 ms** in this harness),
+  retained their transcripts, and released their generated tracks on Stop.
+  These values are infrastructure checks, not real speech latency measurements.
+- The already cached pinned LFM3 ran offline on CUDA: a follow-up returned
+  `Your name is Mira.` using prior context. A synthetic oversized transcript
+  omitted 38 old messages, retained 25, used **1,932 input + 64 reserved output
+  tokens within 2,048**, and still answered the latest name question correctly.
+  Its warm short follow-up first-text time was about 36 ms; that is text-only
+  generation, not end-to-end speech latency. No downloads or training occurred.
+- Reports/screenshots remain in `/tmp/duplex-session-validation/`. Temporary
+  loopback QA servers on ports 8793 and 8794 were shut down after validation.
+
+**Limitations:** bounded recent context does not provide unlimited LLM recall.
+The trace retains the session journal when prompt/display windows evict older
+entries. Energy-based speech timestamps and capture-frame arrival times are
+estimates, not alignment. Physical microphone/speaker echo, native Nemotron plus
+Pocket-TTS end-to-end latency, and subjective naturalness were not acceptance
+tested; native MLX execution was not available here. LFM3's existing reference
+kernel and dtype-deprecation warnings remain. Async, CUDA and browser checks
+used the established sandbox exception. Restart the demo server and reload the
+page to use the new session and audio metadata protocol.

@@ -49,7 +49,12 @@ async def test_manual_pause_keeps_capture_and_receipts_without_releasing_audio(t
 
 
 async def test_resume_revises_speech_captured_during_hold_before_releasing_old_audio(tmp_path):
-    config = Config.model_validate({"logging": {"trace_dir": tmp_path}})
+    config = Config.model_validate(
+        {
+            "logging": {"trace_dir": tmp_path},
+            "scheduler": {"barge_in_grace_ms": 0, "context_window_ms": 0},
+        }
+    )
     playback = BrowserPlayback(Outbox())
     engine = DuplexEngine(config, playback=playback)
     engine.trace = Trace(config)

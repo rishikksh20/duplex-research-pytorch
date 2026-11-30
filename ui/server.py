@@ -41,10 +41,14 @@ VISIBLE_EVENTS = {
     "flush",
     "playback_flushed",
     "output_pause",
+    "barge_in_candidate",
+    "utterance",
+    "user_cancelled",
     "response_complete",
     "fault",
     "queue_overload",
     "stale_pcm_rejected",
+    "llm_context",
 }
 
 
@@ -119,6 +123,8 @@ def create_app(config: Config, interactive: bool = False) -> FastAPI:
             "frame_ms": config.runtime.audio_ms,
             "audio_max_ms": config.buffers.audio_max_ms,
             "silence_ms": config.scheduler.silence_ms,
+            "context_window_ms": config.scheduler.context_window_ms,
+            "barge_in_grace_ms": config.scheduler.barge_in_grace_ms,
         }
 
     @app.get("/api/models")
@@ -228,6 +234,11 @@ def create_app(config: Config, interactive: bool = False) -> FastAPI:
                         "scheduler": {
                             "silence_ms": request.silence_ms,
                             "semantic_silence_ms": request.silence_ms,
+                            **{
+                                name: getattr(request, name)
+                                for name in ("context_window_ms", "barge_in_grace_ms")
+                                if getattr(request, name) is not None
+                            },
                         },
                         "models": {"asr": {"silence_ms": request.silence_ms}},
                     },
@@ -251,6 +262,8 @@ def create_app(config: Config, interactive: bool = False) -> FastAPI:
 
             def observe(event):
                 metrics.observe(event)
+                if event["kind"] == "conversation":
+                    outbox.emit({"type": "conversation", "entry": event["entry"]})
                 if event["kind"] in VISIBLE_EVENTS:
                     outbox.emit({"type": "event", "event": event})
                 if event["kind"] == "policy_tick":
@@ -272,6 +285,7 @@ def create_app(config: Config, interactive: bool = False) -> FastAPI:
                                 "user_rms": state.fast_features.get("user_rms", 0),
                                 "assistant_rms": state.fast_features.get("played_rms", 0),
                                 "history": list(state.history),
+                                "prompt_context": state.prompt_context,
                             },
                             "metrics": metrics.snapshot(),
                         }
@@ -302,8 +316,11 @@ def create_app(config: Config, interactive: bool = False) -> FastAPI:
                 0,
             )
             microphone = MicrophoneInput(request.sample_rate, settings.runtime.audio_ms)
+            next_scenarios = asyncio.Queue(maxsize=1)
+            scenario_running = scenario is not None
 
             async def receive_messages():
+                nonlocal scenario_running
                 while True:
                     message = json.loads(await socket.receive_text())
                     if not isinstance(message, dict):
@@ -324,21 +341,38 @@ def create_app(config: Config, interactive: bool = False) -> FastAPI:
                     elif kind == "stop":
                         await engine.emergency_stop()
                         return
+                    elif kind == "next_scenario" and request.mode == "scenario":
+                        name = message.get("scenario")
+                        if scenario_running or name not in scenarios:
+                            raise ValueError(
+                                "Wait for this scripted turn to finish and choose a fixture"
+                            )
+                        scenario_running = True
+                        next_scenarios.put_nowait(name)
                     else:
                         raise ValueError(f"Unsupported message for this session: {kind}")
 
             async def produce_scenario():
-                await replay_scenario(engine, scenario)
-                await engine.finish_input()
-                await engine.wait_idle(20)
-                outbox.emit(
-                    {
-                        "type": "complete",
-                        "metrics": metrics.snapshot(),
-                        "history": list(engine.state.history),
-                        "trace": str(engine.trace.path),
-                    }
-                )
+                nonlocal scenario_running
+                current = scenario
+                while True:
+                    await replay_scenario(engine, current)
+                    await engine.wait_idle(20)
+                    scenario_running = False
+                    outbox.emit(
+                        {
+                            "type": "complete",
+                            "metrics": metrics.snapshot(),
+                            "history": list(engine.state.history),
+                            "trace": str(engine.trace.path),
+                        }
+                    )
+                    # Keep the engine, ASR stream, model instances and history alive
+                    # until Stop. No EOF is injected between scripted turns.
+                    name = await next_scenarios.get()
+                    current = load_scenario(scenarios[name])
+                    engine.models.asr.schedule(current["events"], engine.state.capture_sample)
+                    engine.models.llm.response = current.get("response", "Four.")
 
             tasks = [
                 asyncio.create_task(receive_messages(), name="browser-receive"),
