@@ -40,6 +40,7 @@ VISIBLE_EVENTS = {
     "awaiting_asr",
     "flush",
     "playback_flushed",
+    "output_pause",
     "response_complete",
     "fault",
     "queue_overload",
@@ -260,9 +261,11 @@ def create_app(config: Config, interactive: bool = False) -> FastAPI:
                             "state": {
                                 "gen_id": state.gen_id,
                                 "transcript": state.user_text,
+                                "pending_user_text": state.pending_user_text,
                                 "draft": state.draft,
                                 "playing": state.playing,
                                 "paused": state.paused,
+                                "output_paused": state.output_paused,
                                 "waiting_for_asr": state.waiting_for_asr,
                                 "generating": state.generating,
                                 "queued_ms": round(state.queued_samples / 24, 1),
@@ -316,6 +319,8 @@ def create_app(config: Config, interactive: bool = False) -> FastAPI:
                         await playback.flushed(message.get("gen_id"))
                     elif kind == "interrupt":
                         await engine.interrupt()
+                    elif kind in {"pause", "resume"}:
+                        await engine.pause_output(kind == "pause")
                     elif kind == "stop":
                         await engine.emergency_stop()
                         return

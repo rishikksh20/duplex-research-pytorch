@@ -213,7 +213,8 @@ class DuplexEngine:
                     state.speech_start_ns = observed_ns
                     self.trace.write("user_onset", capture_sample=sample)
                     if not getattr(self.policy, "learned_control", False) and (
-                        state.playing
+                        state.queued_samples
+                        or state.render_pending_samples
                         or state.synthesizing
                         or (
                             (state.generating or state.draft)
@@ -348,7 +349,11 @@ class DuplexEngine:
                 self.trace.write("stale_pcm_rejected", generation_id=packet.gen_id)
                 if not receipt.done():
                     receipt.set_result(True)
-            elif state.paused or state.queued_samples + len(packet.pcm) > self._audio_limit:
+            elif (
+                state.paused
+                or state.output_paused
+                or state.queued_samples + len(packet.pcm) > self._audio_limit
+            ):
                 self.audio_space.clear()
                 if not receipt.done():
                     receipt.set_result(False)
@@ -374,6 +379,7 @@ class DuplexEngine:
                 state.render_pending_samples += len(packet.pcm)
                 if (
                     not state.paused
+                    and not state.output_paused
                     and state.queued_samples
                     <= self.config.buffers.audio_target_ms * self.config.audio.wire_hz // 1000
                 ):
@@ -424,6 +430,7 @@ class DuplexEngine:
             )
             if (
                 not state.paused
+                and not state.output_paused
                 and state.queued_samples
                 <= self.config.buffers.audio_target_ms * self.config.audio.wire_hz // 1000
             ):
@@ -462,6 +469,20 @@ class DuplexEngine:
             state.draft_revision = state.transcript_revision
             state.answered_revision = state.transcript_revision
             payload.set_result(True)
+        elif kind == "output_pause":
+            paused, receipt = payload
+            state.output_paused = paused
+            if paused:
+                self.audio_space.clear()
+                self.playback.pause()
+            else:
+                # Reconcile speech captured during the hold before releasing old PCM.
+                await self._dispatch(self.policy.decide(state, now), now)
+                if not state.paused:
+                    self.playback.resume()
+                    self.audio_space.set()
+            self.trace.write("output_pause", paused=paused, generation_id=state.gen_id)
+            receipt.set_result(True)
         elif kind == "playback_flushed":
             for key, segment in list(state.segments.items()):
                 if segment.gen_id < payload:
@@ -504,7 +525,7 @@ class DuplexEngine:
 
     async def _dispatch(self, decision, now):
         state = self.state
-        if state.stopped:
+        if state.stopped or state.output_paused:
             return
         if decision.floor == "YIELD":
             wait_for_input = state.paused and decision.generation == "IDLE"
@@ -586,6 +607,8 @@ class DuplexEngine:
         old = self.state.gen_id
         self.state.gen_id += 1
         in_flight = self.playback.flush(self.state.gen_id)
+        if self.state.output_paused:
+            self.playback.pause()
         await self.models.llm.cancel(old)
         await self.models.tts.cancel(old)
         for key, segment in list(self.state.segments.items()):
@@ -608,7 +631,10 @@ class DuplexEngine:
         self.state.generation_done = False
         self.state.synthesizing = False
         self.state.paused = False
-        self.audio_space.set()
+        if self.state.output_paused:
+            self.audio_space.clear()
+        else:
+            self.audio_space.set()
         self.draft_space.set()
         self.trace.write(
             "flush",
@@ -780,6 +806,9 @@ class DuplexEngine:
         while time.monotonic() < deadline:
             if self.error:
                 raise RuntimeError("Duplex session failed") from self.error
+            if self.state.output_paused:
+                # A deliberate user hold is not a failed model/transport deadline.
+                deadline = time.monotonic() + timeout_s
             active = (
                 self.state.generating
                 or self.state.synthesizing
@@ -809,6 +838,13 @@ class DuplexEngine:
     async def interrupt(self):
         future = asyncio.get_running_loop().create_future()
         await self.post("interrupt", future)
+        await asyncio.wait_for(future, self.config.runtime.cancel_timeout_s)
+
+    async def pause_output(self, paused: bool):
+        if not isinstance(paused, bool):
+            raise ValueError("Output pause must be a boolean")
+        future = asyncio.get_running_loop().create_future()
+        await self.post("output_pause", (paused, future))
         await asyncio.wait_for(future, self.config.runtime.cancel_timeout_s)
 
     async def close(self):

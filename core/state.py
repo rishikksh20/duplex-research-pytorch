@@ -36,6 +36,7 @@ class State:
     generation_done: bool = False
     synthesizing: bool = False
     paused: bool = False
+    output_paused: bool = False
     pause_ns: int = 0
     pause_text_length: int = 0
     pause_revision: int = 0
@@ -65,7 +66,11 @@ class State:
 
     @property
     def playing(self):
-        return self.queued_samples + self.render_pending_samples > 0 and not self.paused
+        return (
+            self.queued_samples + self.render_pending_samples > 0
+            and not self.paused
+            and not self.output_paused
+        )
 
     @property
     def pending_user_text(self):

@@ -107,6 +107,7 @@ def test_ui_assets_and_metadata_do_not_load_real_models(tmp_path):
             "app.js",
             "microphone.js",
             "audio-utils.js",
+            "audio-timeline.js",
             "styles.css",
             "capture-worklet.js",
             "playback-worklet.js",
@@ -120,7 +121,7 @@ def test_ui_assets_and_metadata_do_not_load_real_models(tmp_path):
         assert status["host"]["architecture"]
         assert "real ASR" in status["microphone_reason"]
         assert "--config configs/" in status["launch_command"]
-        assert "Real microphone" in client.get("/").text
+        assert "Live microphone" in client.get("/").text
         assert "Run with real ASR" in client.get("/setup").text
 
 

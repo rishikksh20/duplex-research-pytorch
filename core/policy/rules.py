@@ -19,6 +19,8 @@ class RuleBasedOrchestrator:
         self.config = config
 
     def decide(self, state: State, now_ns: int) -> Decision:
+        if state.output_paused:
+            return Decision()
         cfg = self.config.scheduler
         silence_ms = (now_ns - state.last_speech_ns) / 1e6
         meaningful = any(c.isalnum() for c in state.user_text) and not is_acknowledgement(

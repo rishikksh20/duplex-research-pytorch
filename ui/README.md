@@ -13,11 +13,25 @@ From the repository root, on Linux or Apple Silicon:
 uv run --extra ui --extra models --extra mlx python inference.py --ui
 ```
 
-Open **http://127.0.0.1:8765**. Choose each model's device on the page and click
-**Start session**, or **Download / prepare models** to cache files before using
+Open **http://127.0.0.1:8765**. Choose models and devices in the sidebar and click
+the **Start** play button, or **Download / prepare** to cache files before using
 the microphone. No `resolved-*.yaml`, API key or separate ASR server is required.
 Unavailable devices are disabled; a saved device that becomes unavailable must
 be changed explicitly. Device choices are remembered by this browser.
+
+The light workspace has two square cards: session controls and an assistant
+animation that responds to confirmed playback activity. Two eight-second audio
+activity tracks sit below them, followed by the recognized user transcript and
+the assistant's complete, confirmed spoken phrases. The tracks show observed
+energy, not saved recordings. Scripted scenarios remain labelled as mock tones.
+
+**Pause** holds assistant output and changes to **Resume**. Microphone capture
+and recognition continue during that hold. Resume first reconciles any new
+recognized speech before releasing queued audio, so a correction cannot resume
+an obsolete answer. **Stop** ends the session and releases audio resources.
+Microphone checks and the silence/session-limit controls are under **Session
+settings** in the sidebar. Draft text, events, timings, and summary download are
+available in the collapsed **Session details** section.
 
 | Component | CPU / NVIDIA CUDA | MLX on Apple Silicon |
 |---|---|---|
@@ -429,7 +443,7 @@ After changing `uv.lock`, regenerate existing asset manifests before real runs.
 | Rule compute | Server rule-tick computation; displayed with session p50/p95 |
 | Within-phrase playback gap | Gap between consecutive packets' browser render frames in the same phrase; intentional pauses and phrase boundaries are excluded |
 
-Top cards show the latest sample; the distribution table shows p50/p95 of up to
+Timing cards inside **Session details** show the latest sample; the distribution table shows p50/p95 of up to
 256 samples per measurement. Server intervals use a monotonic clock. The browser
 uses AudioContext output timestamps where available, with a latency estimate
 fallback, to send ACKs after the reported render boundary. Playback ACK timing

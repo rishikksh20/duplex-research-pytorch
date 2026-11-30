@@ -68,6 +68,9 @@ class BrowserPlayback:
         self.outbox.emit({"type": "control", "action": "pause", "gen_id": self.active_gen}, 0)
 
     def resume(self):
+        if self.paused:
+            now = time.monotonic()
+            self.pending = {seq: (packet, now) for seq, (packet, _) in self.pending.items()}
         self.paused = False
         self.last_render = None
         self.outbox.emit({"type": "control", "action": "resume", "gen_id": self.active_gen}, 0)

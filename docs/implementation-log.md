@@ -1134,3 +1134,68 @@ show conceptual ordering and carry no measured latency claim. No new hardware,
 physical microphone, echo, or real-model experiment was performed, and the
 article does not attribute the reference system's model mechanisms to this
 rule-coordinated cascade.
+
+## 2026-11-30 17:13 Asia/Colombo — Light voice workspace and coordinated pause
+
+**Rationale:** simplify the demo around the requested interaction: choose models
+in a sidebar, control a session in one square card, see assistant activity in a
+second square card, and follow both voices through audio tracks and transcripts.
+
+**Changes:** replaced the dark dashboard with a light, responsive workspace.
+Model/device selection now sits in the sidebar, with microphone and timing
+options under collapsed session settings. The central pair of square cards
+contains accessible Start/Pause/Stop controls and a CSS assistant visual with
+listening, thinking, speaking, paused, and idle states. Speaking animation is
+driven by confirmed playback activity; reduced-motion preferences disable it.
+User and assistant tracks show a bounded eight-second energy history, followed
+by recognized user text and complete confirmed assistant phrases. Tracks use
+elapsed-time buckets, preserving silent intervals regardless of update rate.
+User transcripts retain earlier turns. Private drafts, metrics, events, and
+summary download remain available in collapsed session details. Mock tone
+labels, explicit provider/device selection, and first-use cache preparation
+remain available. Updated the UI guide for the new layout.
+
+Added a reducer-owned manual output hold and WebSocket pause/resume messages.
+Pause keeps capture and ASR active, blocks new speech dispatch and PCM delivery,
+and remains separate from automatic acoustic pauses. Resume reconciles fresh
+recognized input before releasing queued audio. Capture onset still records
+the proper interruption boundary when held audio is awaiting playback. Output
+credits and played confirmation remain separate; in-flight valid receipts do
+not reopen audio space during a hold. Manual holds survive generation flushes,
+and deliberate pause time is excluded from playback/scenario failure deadlines.
+Stop retains priority invalidation and releases worklets, tracks, timers, and
+model resources. No specialist, checkpoint, dependency, or lock change was made.
+
+**Checks:**
+
+- `uv run ruff check .` and `uv run ruff format --check .` passed, covering
+  105 Python files; JavaScript syntax and `git diff --check` passed.
+- `uv run pytest` and `uv run --extra ui pytest` each passed all 142 tests
+  (24.83 / 24.91 seconds), with the existing Starlette/httpx warning.
+  New regressions cover continuous capture and in-flight receipts during a
+  manual hold, and correction-driven revision before resumed playback.
+- `node --test --test-isolation=none ui/tests/audio.test.js` passed all eleven
+  tests, including time-based silent gaps and bounded/reset audio histories.
+- Mock CLI inference returned `Four.`. All four Stage 1 mock benchmarks had
+  zero capture gaps, overloads, or runtime faults; the correction scenario
+  explicitly rejected one stale PCM packet.
+- Actual headless Chromium exercised the page/worklets at 1440 × 1100 and
+  390 × 844. Both desktop center cards measured 413 × 413; neither viewport
+  overflowed horizontally. Sidebar model selection, saved preferences,
+  listening/thinking/speaking/paused/idle visual states, ordered playback
+  receipts, both transcripts, corrected-turn retention, stop during a hold,
+  restart, and synthetic microphone-track cleanup passed without page errors.
+- A browser output hold lasted **22.43 seconds**, exceeding the acoustic
+  takeover, playback watchdog, and scenario idle intervals, then resumed and
+  completed successfully. Its 120 capture packets / 57,600 samples remained
+  contiguous. The correction session preserved 240 packets / 115,200 samples.
+  The checked browser traces had zero overloads or runtime/shutdown faults.
+  Screenshots, traces, scripts, and reports remain outside version control
+  under `/tmp/duplex-light-ui-validation/`.
+
+**Limitations:** browser validation used explicitly labelled mock tones and a
+synthetic browser microphone, not a physical microphone, speaker/echo test, or
+real-checkpoint speech-quality measurement. Python async and local browser checks
+used the previously authorized sandbox exception for the verified wakeup issue.
+The temporary port-8791 QA server was shut down. Restart an existing demo server
+and reload its page to use the new pause/resume protocol.

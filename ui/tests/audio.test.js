@@ -5,6 +5,27 @@ import vm from "node:vm";
 import { encodePCM, decodePCM, StreamingResampler } from "../static/audio-utils.js";
 import { browserOS, microphoneConstraints, microphoneError } from "../static/microphone.js";
 import { createPlaybackReceipt } from "../static/playback-acks.js";
+import { AudioTimeline } from "../static/audio-timeline.js";
+
+test("audio tracks use elapsed time and leave missing intervals silent", () => {
+  const timeline = new AudioTimeline();
+  timeline.observe(.3, 0);
+  timeline.observe(.1, 20);
+  assert.equal(timeline.values(0).at(-1), .3);
+  const delayed = timeline.values(800);
+  assert.equal(delayed.at(-11), .3);
+  assert.ok(delayed.slice(-10).every((value) => value === 0));
+  assert.ok(timeline.values(8000).every((value) => value === 0));
+});
+
+test("audio history stays bounded across long captures and resets between sessions", () => {
+  const timeline = new AudioTimeline();
+  for (let index = 0; index < 10000; index++) timeline.observe(.2, index * 20);
+  assert.equal(timeline.slots.length, 100);
+  assert.ok(timeline.values(199980).every((value) => value === .2));
+  timeline.reset();
+  assert.ok(timeline.values(199980).every((value) => value === 0));
+});
 
 test("buffer credits are returned before delayed output confirmation", async () => {
   const messages = [], timers = [];
