@@ -164,7 +164,7 @@ For Linux NVIDIA GPUs, use the [Linux CUDA setup](ui/README.md#linux--nvidia-cud
 `configs/linux-cuda.yaml` selects CUDA ASR/LLM with automatic native BF16-or-FP16
 LLM precision and CPU TTS/acoustics to reduce GPU contention. Append
 `configs/linux-cuda-tts.yaml` to try experimental CUDA Pocket TTS too. The existing
-macOS profiles and model defaults are unchanged; the separate
+macOS profiles and model defaults are unchanged, the separate
 `configs/demo-linux-cuda.yaml` explicitly selects the same small Qwen model as the
 working Mac demo, with SDPA attention for that model.
 
